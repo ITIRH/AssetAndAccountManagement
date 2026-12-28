@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_BACKEND_API_URL: ${NEXT_PUBLIC_BACKEND_API_URL:-http://10.20.103.37:3001}
+        NEXT_PUBLIC_BACKEND_API_URL: ${NEXT_PUBLIC_BACKEND_API_URL:-http://10.20.103.37:3000}
         NEXT_PUBLIC_NOVNC_PORT: ${NEXT_PUBLIC_NOVNC_PORT:-6080}
     container_name: irh-it-portal
     restart: unless-stopped
@@ -17,8 +17,8 @@ services:
       HOSTNAME: 0.0.0.0
       PORT: 3001
       TZ: Europe/Istanbul
-      BACKEND_API_URL: ${BACKEND_API_URL:-http://10.20.103.37:3001}
-      NEXT_PUBLIC_BACKEND_API_URL: ${NEXT_PUBLIC_BACKEND_API_URL:-http://10.20.103.37:3001}
+      BACKEND_API_URL: ${BACKEND_API_URL:-http://10.20.103.37:3000}
+      NEXT_PUBLIC_BACKEND_API_URL: ${NEXT_PUBLIC_BACKEND_API_URL:-http://10.20.103.37:3000}
       APAMA_DATA_DIR: /app/data
       PLAYWRIGHT_CHANNEL: ""
       PLAYWRIGHT_PROFILE_DIR_NAME: .browser-profile

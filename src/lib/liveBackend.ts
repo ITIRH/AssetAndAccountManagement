@@ -2,7 +2,7 @@ import { ComputerAsset, CheckedOutAsset, AssetTransaction, EmployeeCombinedData 
 import { mockComputers, mockEmployeesList } from './mockData';
 import { formatPersonName } from './format';
 
-const BACKEND_URL = process.env.BACKEND_API_URL || process.env.REACT_APP_API_URL || 'http://10.20.103.37:3001';
+const BACKEND_URL = process.env.BACKEND_API_URL || process.env.REACT_APP_API_URL || 'http://10.20.103.37:3000';
 
 let cachedComputers: { data: ComputerAsset[]; timestamp: number } | null = null;
 let inFlightComputers: Promise<ComputerAsset[]> | null = null;
