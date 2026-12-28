@@ -9,6 +9,7 @@ import type {
   ApamaSnapshotSummary,
 } from '@/lib/apamaHistory';
 import ApamaMailboxHistory from '@/components/ApamaMailboxHistory';
+import ApamaWebLoginModal from '@/components/ApamaWebLoginModal';
 import { toast } from '@/components/ToastProvider';
 
 function formatCheckTime(iso: string | null | undefined): string {
@@ -31,6 +32,7 @@ function AccountHistoryContent() {
   const [historyData, setHistoryData] = useState<ApamaHistoryApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [selectedAccountKey, setSelectedAccountKey] = useState<string | null>(
     initialAccount ? initialAccount.trim().toLowerCase() : null
   );
@@ -91,6 +93,12 @@ function AccountHistoryContent() {
       });
       const json = await res.json();
       if (!res.ok) {
+        if (json?.authRequired || res.status === 401) {
+          toast.warning('Microsoft SSO sign-in required. Please sign in below.');
+          setLoginModalOpen(true);
+          await fetchHistory();
+          return;
+        }
         throw new Error(json?.error || 'Failed to check live APAMA Unit Accounts.');
       }
       const snap = json.snapshot as ApamaSnapshotSummary | undefined;
@@ -165,6 +173,14 @@ function AccountHistoryContent() {
         onSync={handleSyncLiveAccounts}
         onScheduleUpdated={handleScheduleUpdated}
         onRefreshHistory={fetchHistory}
+      />
+      <ApamaWebLoginModal
+        open={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        onAuthenticated={() => {
+          setLoginModalOpen(false);
+          void handleSyncLiveAccounts({ interactive: false });
+        }}
       />
     </div>
   );

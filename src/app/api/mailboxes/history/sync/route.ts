@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { syncApamaUnitAccountsFromEdge } from '@/lib/apamaMailboxes';
+import { isAuthRequiredMessage, syncApamaUnitAccountsFromEdge } from '@/lib/apamaMailboxes';
 import type { ApamaCheckTrigger } from '@/lib/apamaHistory';
 
 export const runtime = 'nodejs';
@@ -46,6 +46,10 @@ export async function POST(request: NextRequest) {
       err instanceof Error
         ? err.message
         : 'Failed to sync live APAMA Unit Accounts list.';
-    return NextResponse.json({ error: message }, { status: 500 });
+    const authRequired = isAuthRequiredMessage(message);
+    return NextResponse.json(
+      { error: message, authRequired },
+      { status: authRequired ? 401 : 500 }
+    );
   }
 }

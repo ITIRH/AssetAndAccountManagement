@@ -16,6 +16,7 @@ import {
   type ApamaSnapshotSummary,
   type ApamaUnitAccountsDataset,
 } from './apamaHistoryCore.mjs';
+import { isApamaWebLoginActive } from './apamaWebLogin';
 
 const execFileAsync = promisify(execFile);
 
@@ -196,7 +197,7 @@ export function isApamaUnitAccountsSyncRunning(): boolean {
 }
 
 export function isAuthRequiredMessage(message: string): boolean {
-  return /Microsoft SSO interactive login required|interactive login|needsInteractiveLogin/i.test(
+  return /Microsoft SSO.*(login|sign-in) required|interactive login|needsInteractiveLogin/i.test(
     message
   );
 }
@@ -212,6 +213,9 @@ export async function syncApamaFromEdge(options?: {
   if (inFlightQuarterlySync) {
     return inFlightQuarterlySync;
   }
+  if (isApamaWebLoginActive()) {
+    throw new Error('A Microsoft SSO sign-in session is currently open. Finish signing in first.');
+  }
 
   const targetUrl = buildApamaUrl(options?.unit);
   const scriptPath = getScraperScriptPath();
@@ -220,13 +224,7 @@ export async function syncApamaFromEdge(options?: {
     throw new Error('APAMA scraper script not found.');
   }
 
-  const cliArgs = [scriptPath, targetUrl, '--mode=mailbox-count', '--no-history'];
-  if (!options?.interactive) {
-    cliArgs.push('--headless');
-  }
-  if (options?.noFallback) {
-    cliArgs.push('--no-fallback');
-  }
+  const cliArgs = [scriptPath, targetUrl, '--mode=mailbox-count', '--no-history', '--headless', '--no-fallback'];
 
   inFlightQuarterlySync = (async () => {
     try {
@@ -243,7 +241,10 @@ export async function syncApamaFromEdge(options?: {
           : '';
       const message =
         stderr.trim() ||
-        (err instanceof Error ? err.message : 'Failed to sync APAMA mailbox data via Edge.');
+        (err instanceof Error ? err.message : 'Failed to sync APAMA mailbox data.');
+      if (isAuthRequiredMessage(message)) {
+        throw new Error('Microsoft SSO sign-in required to refresh APAMA session.');
+      }
       throw new Error(message);
     } finally {
       inFlightQuarterlySync = null;
@@ -265,6 +266,9 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
   if (inFlightUnitAccountsSync) {
     return inFlightUnitAccountsSync;
   }
+  if (isApamaWebLoginActive()) {
+    throw new Error('A Microsoft SSO sign-in session is currently open. Finish signing in first.');
+  }
 
   const safeUnitId = sanitizeUnitId(options?.unitId);
   const targetUrl = buildApamaUnitAccountsUrl(safeUnitId);
@@ -275,13 +279,7 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
     throw new Error('APAMA scraper script not found.');
   }
 
-  const cliArgs = [scriptPath, targetUrl, '--mode=unit-accounts', '--no-history'];
-  if (!options?.interactive) {
-    cliArgs.push('--headless');
-  }
-  if (options?.noFallback) {
-    cliArgs.push('--no-fallback');
-  }
+  const cliArgs = [scriptPath, targetUrl, '--mode=unit-accounts', '--no-history', '--headless', '--no-fallback'];
 
   inFlightUnitAccountsSync = (async () => {
     const attemptAt = new Date().toISOString();

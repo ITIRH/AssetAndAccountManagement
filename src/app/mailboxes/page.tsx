@@ -25,6 +25,7 @@ import {
 import type { ApamaMailboxDataset, ApamaMailboxRecord } from '@/lib/apamaMailboxes';
 import { copyTextSafely } from '@/lib/clipboard';
 import CostRecoveryBuilder from '@/components/CostRecoveryBuilder';
+import ApamaWebLoginModal from '@/components/ApamaWebLoginModal';
 import { isPayrollRecovery } from '@/lib/coaCostRecovery';
 import { toast } from '@/components/ToastProvider';
 
@@ -65,6 +66,7 @@ export default function MailboxesPage() {
   const [dataset, setDataset] = useState<ApamaMailboxDataset | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<MailboxesTab>('directory');
   const [kpiFilter, setKpiFilter] = useState<KpiFilter>('all');
@@ -113,7 +115,7 @@ export default function MailboxesPage() {
     };
   }, []);
 
-  const handleSyncQuarterly = async (options?: { interactive?: boolean }) => {
+  const handleSyncQuarterly = async () => {
     setSyncing(true);
     try {
       const res = await fetch('/api/mailboxes/sync', {
@@ -121,11 +123,15 @@ export default function MailboxesPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           unit: dataset?.unit || 'CO/RSCTR',
-          interactive: Boolean(options?.interactive),
         }),
       });
       const json = await res.json();
       if (!res.ok) {
+        if (json?.authRequired || res.status === 401) {
+          toast.warning('Microsoft SSO sign-in required. Please sign in below.');
+          setLoginModalOpen(true);
+          return;
+        }
         throw new Error(json?.error || 'Failed to sync quarterly APAMA report.');
       }
       setDataset(json as ApamaMailboxDataset);
@@ -844,6 +850,14 @@ export default function MailboxesPage() {
       </div>
         </>
       )}
+      <ApamaWebLoginModal
+        open={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        onAuthenticated={() => {
+          setLoginModalOpen(false);
+          void handleSyncQuarterly();
+        }}
+      />
     </div>
   );
 }

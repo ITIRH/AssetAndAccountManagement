@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { syncApamaFromEdge } from '@/lib/apamaMailboxes';
+import { isAuthRequiredMessage, syncApamaFromEdge } from '@/lib/apamaMailboxes';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -29,6 +29,10 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Failed to sync APAMA mailbox data.';
-    return NextResponse.json({ error: message }, { status: 500 });
+    const authRequired = isAuthRequiredMessage(message);
+    return NextResponse.json(
+      { error: message, authRequired },
+      { status: authRequired ? 401 : 500 }
+    );
   }
 }

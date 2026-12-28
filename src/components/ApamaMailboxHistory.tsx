@@ -36,6 +36,7 @@ import type {
 } from '@/lib/apamaHistory';
 import { copyTextSafely } from '@/lib/clipboard';
 import { toast } from '@/components/ToastProvider';
+import ApamaWebLoginModal from '@/components/ApamaWebLoginModal';
 
 type ChangeFilter = 'all' | 'added' | 'removed' | 'modified';
 
@@ -128,6 +129,7 @@ export default function ApamaMailboxHistory({
 
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [draftCheckTime, setDraftCheckTime] = useState<string | null>(null);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
 
   const summary = history?.summary;
   const schedule = history?.schedule;
@@ -302,23 +304,8 @@ export default function ApamaMailboxHistory({
     );
   }
 
-  const novncPort = (process.env.NEXT_PUBLIC_NOVNC_PORT || '').trim();
-  const getNovncUrl = () => {
-    if (!novncPort || typeof window === 'undefined') return null;
-    const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
-    return `${protocol}//${window.location.hostname}:${novncPort}/vnc.html?autoconnect=true&resize=scale`;
-  };
-
   const handleInteractiveSignIn = () => {
-    const novncUrl = getNovncUrl();
-    if (novncUrl) {
-      window.open(novncUrl, '_blank', 'noopener,noreferrer');
-      toast.info(
-        'Opened remote login browser (noVNC). Complete Microsoft SSO & MFA there to refresh the APAMA session.',
-        { durationMs: 8000 }
-      );
-    }
-    void onSync({ interactive: true });
+    setLoginModalOpen(true);
   };
 
   return (
@@ -389,15 +376,11 @@ export default function ApamaMailboxHistory({
             type="button"
             disabled={syncing}
             onClick={handleInteractiveSignIn}
-            title={
-              novncPort
-                ? 'Open remote browser (noVNC) to sign in with Microsoft SSO'
-                : 'Sign in via visible browser if Microsoft SSO expired'
-            }
+            title="Sign in to Microsoft SSO directly in your browser"
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold transition-colors disabled:opacity-60"
           >
             <KeyRound className="w-3.5 h-3.5 text-amber-600" />
-            <span className="hidden sm:inline">{novncPort ? 'Sign In (noVNC)' : 'Sign In'}</span>
+            <span className="hidden sm:inline">Sign In</span>
           </button>
         </div>
       </div>
@@ -407,10 +390,7 @@ export default function ApamaMailboxHistory({
         <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
-            <span>
-              Microsoft SSO sign-in is required to refresh the daily check session.
-              {novncPort ? ' Click below to open the remote login browser (noVNC).' : ''}
-            </span>
+            <span>Microsoft SSO sign-in is required to refresh the APAMA session.</span>
           </div>
           <button
             type="button"
@@ -418,7 +398,7 @@ export default function ApamaMailboxHistory({
             onClick={handleInteractiveSignIn}
             className="shrink-0 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
           >
-            {novncPort ? 'Open noVNC & Sign In' : 'Sign In & Check'}
+            Sign In &amp; Check
           </button>
         </div>
       )}
@@ -833,6 +813,14 @@ export default function ApamaMailboxHistory({
           </div>
         </div>
       )}
+      <ApamaWebLoginModal
+        open={loginModalOpen}
+        onClose={() => setLoginModalOpen(false)}
+        onAuthenticated={() => {
+          setLoginModalOpen(false);
+          void onSync({ interactive: false });
+        }}
+      />
     </div>
   );
 }
