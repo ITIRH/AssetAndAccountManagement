@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+.env*
+.edge-profile
+.manual-index-cache.json
+docker-data
+apama-history-archive
+apama-*.json
+apama-*.csv
+*.tsbuildinfo
+npm-debug.log*
