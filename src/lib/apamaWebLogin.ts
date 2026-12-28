@@ -40,7 +40,7 @@ interface LoginSessionState {
   lastActivityAt: number;
   cleanupTimer: ReturnType<typeof setTimeout> | null;
   closing: boolean;
-  finishingAuth: boolean;
+  finishingPromise: Promise<void> | null;
   lastScreenshot: string | null;
   lastUrl: string;
   detectedEmail: string | null;
@@ -61,7 +61,7 @@ function getSession(): LoginSessionState {
       lastActivityAt: 0,
       cleanupTimer: null,
       closing: false,
-      finishingAuth: false,
+      finishingPromise: null,
       lastScreenshot: null,
       lastUrl: '',
       detectedEmail: null,
@@ -89,7 +89,14 @@ function isTargetReadyUrl(urlStr: string): boolean {
 
 export function isApamaWebLoginActive(): boolean {
   const s = getSession();
-  return s.status === 'starting' || s.status === 'awaiting_login';
+  return s.status === 'starting' || s.status === 'awaiting_login' || s.finishingPromise !== null;
+}
+
+export async function waitForApamaWebLoginToFinish(): Promise<void> {
+  const s = getSession();
+  if (s.finishingPromise) {
+    await s.finishingPromise;
+  }
 }
 
 function resetIdleTimer(s: LoginSessionState) {
@@ -117,7 +124,6 @@ export async function closeApamaWebLoginSession(
   s.context = null;
   s.page = null;
   s.inFlightScreenshot = null;
-  s.finishingAuth = false;
   s.status = nextStatus;
 
   if (ctx) {
@@ -163,23 +169,27 @@ async function extractEmailFromPage(page: Page | null): Promise<string | null> {
   }
 }
 
-async function finishAuthenticatedSession(s: LoginSessionState) {
-  if (s.finishingAuth) return;
-  s.finishingAuth = true;
-  try {
-    // Allow APAMA page & EasyAuth session cookies to finish writing into persistent profile
-    await s.page?.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
-    if (!s.detectedEmail) {
-      s.detectedEmail = await extractEmailFromPage(s.page);
+function finishAuthenticatedSession(s: LoginSessionState): Promise<void> {
+  if (s.finishingPromise) return s.finishingPromise;
+  s.finishingPromise = (async () => {
+    try {
+      // Allow APAMA page & EasyAuth session cookies to finish writing into persistent profile
+      await s.page?.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
+      if (!s.detectedEmail) {
+        s.detectedEmail = await extractEmailFromPage(s.page);
+      }
+      if (s.detectedEmail) {
+        writeScheduleConfig({ preferredLoginEmail: s.detectedEmail });
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    } catch {
+      // ignore
+    } finally {
+      await closeApamaWebLoginSession('authenticated');
+      s.finishingPromise = null;
     }
-    if (s.detectedEmail) {
-      writeScheduleConfig({ preferredLoginEmail: s.detectedEmail });
-    }
-    await new Promise((r) => setTimeout(r, 1200));
-  } catch {
-    // ignore
-  }
-  await closeApamaWebLoginSession('authenticated');
+  })();
+  return s.finishingPromise;
 }
 
 export async function startApamaWebLoginSession(): Promise<ApamaWebLoginFrame> {
@@ -201,7 +211,7 @@ export async function startApamaWebLoginSession(): Promise<ApamaWebLoginFrame> {
   s.lastScreenshot = null;
   s.lastUrl = TARGET_URL;
   s.detectedEmail = null;
-  s.finishingAuth = false;
+  s.finishingPromise = null;
   resetIdleTimer(s);
 
   try {
@@ -279,6 +289,10 @@ export async function startApamaWebLoginSession(): Promise<ApamaWebLoginFrame> {
 export async function getApamaWebLoginFrame(): Promise<ApamaWebLoginFrame> {
   const s = getSession();
 
+  if (s.finishingPromise) {
+    await s.finishingPromise;
+  }
+
   if (s.status !== 'awaiting_login' || !s.page || s.page.isClosed()) {
     return {
       status: s.status,
@@ -296,7 +310,9 @@ export async function getApamaWebLoginFrame(): Promise<ApamaWebLoginFrame> {
   s.lastUrl = currentUrl;
 
   if (isTargetReadyUrl(currentUrl)) {
-    void finishAuthenticatedSession(s);
+    // Wait until browser context is fully closed and profile lock is released
+    // BEFORE reporting 'authenticated' to the frontend so immediate sync never collides!
+    await finishAuthenticatedSession(s);
     return {
       status: 'authenticated',
       url: currentUrl,

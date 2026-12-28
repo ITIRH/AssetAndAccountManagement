@@ -16,7 +16,7 @@ import {
   type ApamaSnapshotSummary,
   type ApamaUnitAccountsDataset,
 } from './apamaHistoryCore.mjs';
-import { isApamaWebLoginActive } from './apamaWebLogin';
+import { isApamaWebLoginActive, waitForApamaWebLoginToFinish } from './apamaWebLogin';
 
 const execFileAsync = promisify(execFile);
 
@@ -213,6 +213,7 @@ export async function syncApamaFromEdge(options?: {
   if (inFlightQuarterlySync) {
     return inFlightQuarterlySync;
   }
+  await waitForApamaWebLoginToFinish();
   if (isApamaWebLoginActive()) {
     throw new Error('A Microsoft SSO sign-in session is currently open. Finish signing in first.');
   }
@@ -266,6 +267,7 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
   if (inFlightUnitAccountsSync) {
     return inFlightUnitAccountsSync;
   }
+  await waitForApamaWebLoginToFinish();
   if (isApamaWebLoginActive()) {
     throw new Error('A Microsoft SSO sign-in session is currently open. Finish signing in first.');
   }
