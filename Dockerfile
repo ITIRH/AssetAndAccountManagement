@@ -11,7 +11,7 @@ RUN npm ci
 
 COPY . .
 
-ARG NEXT_PUBLIC_BACKEND_API_URL=http://10.20.103.37:3000
+ARG NEXT_PUBLIC_BACKEND_API_URL=http://10.20.103.37:3001
 ARG NEXT_PUBLIC_NOVNC_PORT=6080
 ENV NEXT_PUBLIC_BACKEND_API_URL=${NEXT_PUBLIC_BACKEND_API_URL}
 ENV NEXT_PUBLIC_NOVNC_PORT=${NEXT_PUBLIC_NOVNC_PORT}
@@ -27,7 +27,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV HOSTNAME=0.0.0.0
-ENV PORT=3000
+ENV PORT=3001
 ENV TZ=Europe/Istanbul
 ENV DISPLAY=:99
 ENV APAMA_DATA_DIR=/app/data
@@ -65,7 +65,7 @@ RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
   && chmod +x /usr/local/bin/docker-entrypoint.sh \
   && mkdir -p /app/data/apama-history-archive /app/data/.browser-profile
 
-EXPOSE 3000 6080
+EXPOSE 3001 6080
 
 VOLUME ["/app/data"]
 

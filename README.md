@@ -21,13 +21,13 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`.
+Open `http://localhost:3001`.
 
 If your backend API URL is different, create `.env.local` in the project root:
 
 ```env
-BACKEND_API_URL=http://10.20.103.37:3000
-NEXT_PUBLIC_BACKEND_API_URL=http://10.20.103.37:3000
+BACKEND_API_URL=http://10.20.103.37:3001
+NEXT_PUBLIC_BACKEND_API_URL=http://10.20.103.37:3001
 ```
 
 ## Run on a Server (Docker + noVNC)

@@ -42,5 +42,5 @@ fi
 echo "[Entrypoint] Starting noVNC web gateway on port ${NOVNC_PORT}..."
 websockify --web=/usr/share/novnc/ "${NOVNC_PORT}" "127.0.0.1:${VNC_PORT}" >/tmp/novnc.log 2>&1 &
 
-echo "[Entrypoint] Starting Next.js portal on ${HOSTNAME:-0.0.0.0}:${PORT:-3000}..."
-exec npx next start -H "${HOSTNAME:-0.0.0.0}" -p "${PORT:-3000}"
+echo "[Entrypoint] Starting Next.js portal on ${HOSTNAME:-0.0.0.0}:${PORT:-3001}..."
+exec npx next start -H "${HOSTNAME:-0.0.0.0}" -p "${PORT:-3001}"

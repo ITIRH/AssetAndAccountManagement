@@ -23,8 +23,8 @@ cp -r apama-history-archive/* docker-data/apama-history-archive/ 2>/dev/null || 
 İsteğe bağlı olarak VNC şifresini değiştirmek için `.env` oluşturun:
 
 ```env
-BACKEND_API_URL=http://10.20.103.37:3000
-NEXT_PUBLIC_BACKEND_API_URL=http://10.20.103.37:3000
+BACKEND_API_URL=http://10.20.103.37:3001
+NEXT_PUBLIC_BACKEND_API_URL=http://10.20.103.37:3001
 VNC_PASSWORD=GucluBirSifre
 ```
 
