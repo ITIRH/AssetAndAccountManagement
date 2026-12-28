@@ -6,6 +6,7 @@ import {
   buildUnitAccountsUrl,
   getLocalDateKey,
   parseRawUnitAccountsPayload,
+  readScheduleConfig,
   recordApamaSnapshotFromDataset,
   resolveDataRoot,
   writeScheduleConfig,
@@ -67,6 +68,140 @@ function isTargetReadyUrl(urlStr) {
   }
 }
 
+function getPreferredLoginEmail() {
+  const fromEnv = (process.env.APAMA_LOGIN_EMAIL || "").trim().toLowerCase();
+  if (fromEnv) return fromEnv;
+  try {
+    const cfg = readScheduleConfig(projectRoot);
+    if (cfg?.preferredLoginEmail) {
+      return String(cfg.preferredLoginEmail).trim().toLowerCase();
+    }
+  } catch {
+    // ignore config read error
+  }
+  return "";
+}
+
+async function tryAutoPickMicrosoftAccount(page) {
+  const preferredEmail = getPreferredLoginEmail();
+
+  // Give Microsoft's account picker / KMSI screen up to a few seconds to render
+  for (let round = 0; round < 6; round++) {
+    if (isTargetReadyUrl(page.url())) return { picked: true, email: preferredEmail || null };
+
+    const result = await page
+      .evaluate((wantedEmail) => {
+        const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+        const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+
+        // 1. If "Stay signed in?" (KMSI) screen is showing, check "Don't show again" and click Yes
+        const kmsiHeading = clean(document.body?.innerText || "");
+        if (/stay signed in\?/i.test(kmsiHeading)) {
+          const checkbox = document.querySelector("#KmsiCheckboxField");
+          if (checkbox && checkbox instanceof HTMLInputElement && !checkbox.checked) {
+            checkbox.click();
+          }
+          const yesBtn = document.querySelector("#idSIButton9");
+          if (yesBtn && yesBtn instanceof HTMLElement) {
+            yesBtn.click();
+            return { action: "kmsi_yes", email: null };
+          }
+        }
+
+        // 2. If "Pick an account" screen is showing, find account tiles
+        const candidates = [];
+        const nodes = [
+          ...document.querySelectorAll(
+            '#tilesHolder [data-test-id], .table[role="button"], div[data-test-id*="@"], .tile[role="listitem"]'
+          ),
+        ];
+
+        const seen = new Set();
+        for (const node of nodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          const id = (node.id || "").toLowerCase();
+          const testId = (node.getAttribute("data-test-id") || "").trim();
+          if (id === "othertile" || testId.toLowerCase() === "othertile") continue;
+
+          const txt = clean(node.innerText || node.textContent || "");
+          if (/use another account/i.test(txt)) continue;
+
+          const m = (testId + " " + txt).match(emailRe);
+          if (!m) continue;
+          const email = m[0].toLowerCase();
+          if (seen.has(email)) continue;
+          seen.add(email);
+
+          const rect = node.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) continue;
+
+          const clickTarget =
+            node.querySelector('[role="button"]') ||
+            node.closest('[role="button"]') ||
+            node;
+
+          candidates.push({
+            email,
+            isSignedIn: /\bsigned in\b/i.test(txt),
+            isConnectedOnly: /connected to windows/i.test(txt) && !/\bsigned in\b/i.test(txt),
+            el: clickTarget,
+          });
+        }
+
+        if (candidates.length === 0) {
+          return { action: "none", email: null };
+        }
+
+        // Priority 1: Exact preferredLoginEmail (saved from previous sign-in or APAMA_LOGIN_EMAIL)
+        let chosen = wantedEmail
+          ? candidates.find((c) => c.email === wantedEmail)
+          : null;
+
+        // Priority 2: Tile explicitly marked "Signed in" (avoids "Connected to Windows" service accounts)
+        if (!chosen) {
+          chosen = candidates.find((c) => c.isSignedIn);
+        }
+
+        // Priority 3: If only 1 non-service account tile exists, click it
+        if (!chosen && candidates.length === 1) {
+          chosen = candidates[0];
+        }
+
+        if (chosen && chosen.el instanceof HTMLElement) {
+          chosen.el.click();
+          return { action: "picked_account", email: chosen.email };
+        }
+
+        return { action: "none", email: null };
+      }, preferredEmail)
+      .catch(() => ({ action: "none", email: null }));
+
+    if (result.action === "picked_account") {
+      console.log(`[SSO] "Pick an account" ekraninda otomatik secildi: ${result.email}`);
+      if (result.email && result.email !== preferredEmail) {
+        try {
+          writeScheduleConfig({ preferredLoginEmail: result.email }, projectRoot);
+        } catch {
+          // ignore
+        }
+      }
+      await page.waitForTimeout(2000);
+      // After picking an account, KMSI ("Stay signed in?") might appear next — keep looping!
+      continue;
+    }
+
+    if (result.action === "kmsi_yes") {
+      console.log('[SSO] "Stay signed in?" otomatik onaylandi.');
+      await page.waitForTimeout(2000);
+      continue;
+    }
+
+    await page.waitForTimeout(1000);
+  }
+
+  return { picked: isTargetReadyUrl(page.url()), email: preferredEmail || null };
+}
+
 async function scrapeWithMode(headless) {
   fs.mkdirSync(profileDir, { recursive: true });
 
@@ -109,12 +244,20 @@ async function scrapeWithMode(headless) {
 
     if (!isTargetReadyUrl(page.url())) {
       if (headless) {
-        try {
-          await page.waitForURL((u) => isTargetReadyUrl(u.toString()), {
-            timeout: 12_000,
-          });
-        } catch {
-          return { needsInteractiveLogin: true };
+        // Automatically click the signed-in account on Microsoft "Pick an account" / "Stay signed in?" screens
+        await tryAutoPickMicrosoftAccount(page);
+        if (!isTargetReadyUrl(page.url())) {
+          try {
+            await page.waitForURL((u) => isTargetReadyUrl(u.toString()), {
+              timeout: 15_000,
+            });
+          } catch {
+            // Check one last time in case KMSI appeared after redirect
+            await tryAutoPickMicrosoftAccount(page);
+            if (!isTargetReadyUrl(page.url())) {
+              return { needsInteractiveLogin: true };
+            }
+          }
         }
       } else {
         console.log(

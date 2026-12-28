@@ -1085,6 +1085,7 @@ export function getDefaultScheduleConfig() {
     unitId: DEFAULT_APAMA_UNIT_ID,
     unit: DEFAULT_APAMA_UNIT,
     sourceUrl: buildUnitAccountsUrl(DEFAULT_APAMA_UNIT_ID),
+    preferredLoginEmail: null,
     lastAttemptAt: null,
     lastAttemptDateKey: null,
     lastSuccessAt: null,
@@ -1121,6 +1122,10 @@ export function readScheduleConfig(projectRoot = process.cwd()) {
         typeof parsed?.unit === 'string' && parsed.unit.trim()
           ? parsed.unit.trim()
           : defaults.unit,
+      preferredLoginEmail:
+        typeof parsed?.preferredLoginEmail === 'string' && parsed.preferredLoginEmail.trim()
+          ? parsed.preferredLoginEmail.trim().toLowerCase()
+          : null,
     };
   } catch {
     return defaults;

@@ -142,6 +142,7 @@ export interface ApamaScheduleConfig {
   unitId: string;
   unit: string;
   sourceUrl: string;
+  preferredLoginEmail?: string | null;
   lastAttemptAt: string | null;
   lastAttemptDateKey: string | null;
   lastSuccessAt: string | null;

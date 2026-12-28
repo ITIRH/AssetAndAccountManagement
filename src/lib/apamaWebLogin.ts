@@ -5,6 +5,7 @@ import {
   DEFAULT_APAMA_UNIT_ID,
   buildUnitAccountsUrl,
   resolveDataRoot,
+  writeScheduleConfig,
 } from './apamaHistoryCore.mjs';
 
 export type ApamaWebLoginStatus =
@@ -42,6 +43,7 @@ interface LoginSessionState {
   finishingAuth: boolean;
   lastScreenshot: string | null;
   lastUrl: string;
+  detectedEmail: string | null;
   inFlightScreenshot: Promise<string | null> | null;
 }
 
@@ -62,6 +64,7 @@ function getSession(): LoginSessionState {
       finishingAuth: false,
       lastScreenshot: null,
       lastUrl: '',
+      detectedEmail: null,
       inFlightScreenshot: null,
     };
   }
@@ -127,12 +130,51 @@ export async function closeApamaWebLoginSession(
   s.closing = false;
 }
 
+async function extractEmailFromPage(page: Page | null): Promise<string | null> {
+  if (!page || page.isClosed()) return null;
+  try {
+    return await page.evaluate(() => {
+      const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+      // 1. Microsoft login email input or displayed identity banner
+      const input = document.querySelector('input[name="loginfmt"], input[type="email"]') as HTMLInputElement | null;
+      if (input?.value && emailRe.test(input.value)) {
+        return input.value.trim().toLowerCase();
+      }
+      const displayName = document.querySelector('#displayName')?.textContent || '';
+      const dm = displayName.match(emailRe);
+      if (dm) return dm[0].toLowerCase();
+      // 2. Microsoft "Pick an account" tile marked "Signed in"
+      const tiles = [...document.querySelectorAll('[data-test-id], .table[role="button"], .tile')];
+      for (const el of tiles) {
+        const txt = (el.textContent || '').trim();
+        if (/signed in/i.test(txt)) {
+          const m = txt.match(emailRe);
+          if (m) return m[0].toLowerCase();
+        }
+      }
+      // 3. APAMA page header/navbar user email if visible
+      const header = document.querySelector('header, nav, .navbar, #LoginName, [id*="User"], [id*="Login"]');
+      const hm = (header?.textContent || '').match(emailRe);
+      if (hm) return hm[0].toLowerCase();
+      return null;
+    });
+  } catch {
+    return null;
+  }
+}
+
 async function finishAuthenticatedSession(s: LoginSessionState) {
   if (s.finishingAuth) return;
   s.finishingAuth = true;
   try {
     // Allow APAMA page & EasyAuth session cookies to finish writing into persistent profile
     await s.page?.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
+    if (!s.detectedEmail) {
+      s.detectedEmail = await extractEmailFromPage(s.page);
+    }
+    if (s.detectedEmail) {
+      writeScheduleConfig({ preferredLoginEmail: s.detectedEmail });
+    }
     await new Promise((r) => setTimeout(r, 1200));
   } catch {
     // ignore
@@ -158,6 +200,7 @@ export async function startApamaWebLoginSession(): Promise<ApamaWebLoginFrame> {
   s.error = null;
   s.lastScreenshot = null;
   s.lastUrl = TARGET_URL;
+  s.detectedEmail = null;
   s.finishingAuth = false;
   resetIdleTimer(s);
 
@@ -311,12 +354,48 @@ export async function sendApamaWebLoginInput(payload: {
     if (payload.action === 'click' && typeof payload.x === 'number' && typeof payload.y === 'number') {
       const px = Math.max(0, Math.min(VIEWPORT_WIDTH - 1, Math.round(payload.x * VIEWPORT_WIDTH)));
       const py = Math.max(0, Math.min(VIEWPORT_HEIGHT - 1, Math.round(payload.y * VIEWPORT_HEIGHT)));
+      // Detect which Microsoft account tile the user clicked (if on "Pick an account")
+      try {
+        const clickedEmail = await s.page.evaluate(
+          ({ cx, cy }) => {
+            const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+            const el = document.elementFromPoint(cx, cy);
+            if (!el) return null;
+            const tile = el.closest('[data-test-id], .table[role="button"], .tile, [role="button"]');
+            const testId = tile?.getAttribute('data-test-id') || '';
+            const m1 = testId.match(emailRe);
+            if (m1) return m1[0].toLowerCase();
+            const txt = tile?.textContent || el.textContent || '';
+            const m2 = txt.match(emailRe);
+            return m2 ? m2[0].toLowerCase() : null;
+          },
+          { cx: px, cy: py }
+        );
+        if (clickedEmail) {
+          s.detectedEmail = clickedEmail;
+          writeScheduleConfig({ preferredLoginEmail: clickedEmail });
+        }
+      } catch {
+        // ignore detection errors
+      }
       await s.page.mouse.click(px, py);
       await s.page.waitForTimeout(250);
     } else if (payload.action === 'type' && typeof payload.text === 'string' && payload.text.length > 0) {
+      const emailMatch = payload.text.trim().match(/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/);
+      if (emailMatch) {
+        s.detectedEmail = emailMatch[0].toLowerCase();
+        writeScheduleConfig({ preferredLoginEmail: s.detectedEmail });
+      }
       await s.page.keyboard.insertText(payload.text);
       await s.page.waitForTimeout(150);
     } else if (payload.action === 'key' && typeof payload.key === 'string' && payload.key.trim()) {
+      if (!s.detectedEmail) {
+        const found = await extractEmailFromPage(s.page);
+        if (found) {
+          s.detectedEmail = found;
+          writeScheduleConfig({ preferredLoginEmail: found });
+        }
+      }
       await s.page.keyboard.press(payload.key.trim());
       await s.page.waitForTimeout(250);
     } else if (payload.action === 'scroll' && typeof payload.deltaY === 'number') {
