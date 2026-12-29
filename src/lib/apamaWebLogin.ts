@@ -269,6 +269,145 @@ function finishAuthenticatedSession(s: LoginSessionState): Promise<void> {
   return s.finishingPromise;
 }
 
+const BLOCK_WEBAUTHN_INIT_SCRIPT = () => {
+  try {
+    if (typeof window.PublicKeyCredential !== 'undefined') {
+      Object.defineProperty(
+        window.PublicKeyCredential,
+        'isUserVerifyingPlatformAuthenticatorAvailable',
+        {
+          value: () => Promise.resolve(false),
+          configurable: true,
+        }
+      );
+      if (typeof window.PublicKeyCredential.isConditionalMediationAvailable === 'function') {
+        Object.defineProperty(window.PublicKeyCredential, 'isConditionalMediationAvailable', {
+          value: () => Promise.resolve(false),
+          configurable: true,
+        });
+      }
+    }
+    if (navigator.credentials) {
+      const origGet = navigator.credentials.get?.bind(navigator.credentials);
+      const origCreate = navigator.credentials.create?.bind(navigator.credentials);
+      if (origGet) {
+        navigator.credentials.get = ((options?: CredentialRequestOptions) => {
+          if (options && 'publicKey' in options && options.publicKey) {
+            return Promise.reject(
+              new DOMException('Platform passkey disabled for remote sign-in.', 'NotAllowedError')
+            );
+          }
+          return origGet(options);
+        }) as typeof navigator.credentials.get;
+      }
+      if (origCreate) {
+        navigator.credentials.create = ((options?: CredentialCreationOptions) => {
+          if (options && 'publicKey' in options && options.publicKey) {
+            return Promise.reject(
+              new DOMException('Platform passkey disabled for remote sign-in.', 'NotAllowedError')
+            );
+          }
+          return origCreate(options);
+        }) as typeof navigator.credentials.create;
+      }
+    }
+  } catch {
+    // ignore init script errors
+  }
+};
+
+async function escapeWindowsDefaultAccountScreen(page: Page, switchAccount: boolean): Promise<void> {
+  for (let round = 0; round < 5; round++) {
+    if (page.isClosed() || isTargetReadyUrl(page.url())) return;
+
+    const action = await page
+      .evaluate((forceUseOther) => {
+        const clean = (s: string | null | undefined) => (s || '').replace(/\s+/g, ' ').trim();
+        const bodyText = clean(document.body?.innerText || '');
+
+        // 1. If already on the clean email input screen, we are done!
+        const emailInput = document.querySelector<HTMLInputElement>(
+          'input[name="loginfmt"]:not([type="hidden"])'
+        );
+        if (emailInput) {
+          const rect = emailInput.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            return 'ready_email';
+          }
+        }
+
+        // 2. If Microsoft landed on Windows Hello / Passkey verification ("Face, fingerprint, PIN or security key")
+        //    or failed passkey screen for the host's default Windows account, click Back (#idBtn_Back).
+        if (
+          /face,\s*fingerprint,\s*pin|security window|security key|passkey|making sure it|couldn'?t sign you in|sign-in option/i.test(
+            bodyText
+          )
+        ) {
+          const backBtn = document.querySelector<HTMLElement>(
+            '#idBtn_Back, button.backButton, [aria-label="Back"]'
+          );
+          if (backBtn) {
+            backBtn.click();
+            return 'clicked_back';
+          }
+          const cancelBtn = document.querySelector<HTMLElement>(
+            '#idBtn_Cancel, button[data-report-event*="Cancel"]'
+          );
+          if (cancelBtn) {
+            cancelBtn.click();
+            return 'clicked_cancel';
+          }
+        }
+
+        // 3. On "Pick an account": if switching account OR only Windows-connected default account(s) exist
+        //    (e.g. service.irh@undp.org "Connected to Windows"), click "Use another account" (#otherTile).
+        const otherTile = document.querySelector<HTMLElement>('#otherTile, [data-test-id="otherTile"]');
+        if (otherTile) {
+          const rect = otherTile.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            const tiles = [
+              ...document.querySelectorAll<HTMLElement>(
+                '#tilesHolder [data-test-id], .table[role="button"], div[data-test-id*="@"]'
+              ),
+            ].filter((el) => {
+              const id = (el.id || '').toLowerCase();
+              const testId = (el.getAttribute('data-test-id') || '').toLowerCase();
+              if (id === 'othertile' || testId === 'othertile') return false;
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            });
+
+            const hasSignedInTile = tiles.some((el) =>
+              /\bsigned in\b/i.test(clean(el.innerText || el.textContent))
+            );
+            const allConnectedOnly =
+              tiles.length > 0 &&
+              tiles.every(
+                (el) =>
+                  /connected to windows/i.test(clean(el.innerText || el.textContent)) &&
+                  !/\bsigned in\b/i.test(clean(el.innerText || el.textContent))
+              );
+
+            if (forceUseOther || (!hasSignedInTile && allConnectedOnly)) {
+              otherTile.click();
+              return 'clicked_other_account';
+            }
+          }
+        }
+
+        return 'none';
+      }, switchAccount)
+      .catch(() => 'none');
+
+    if (action === 'ready_email') return;
+    if (action === 'clicked_back' || action === 'clicked_cancel' || action === 'clicked_other_account') {
+      await page.waitForTimeout(900);
+      continue;
+    }
+    await page.waitForTimeout(500);
+  }
+}
+
 export async function startApamaWebLoginSession(options?: {
   switchAccount?: boolean;
 }): Promise<ApamaWebLoginFrame> {
@@ -309,7 +448,10 @@ export async function startApamaWebLoginSession(options?: {
     const executablePath =
       (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || '').trim() || undefined;
 
-    const launchArgs: string[] = [];
+    const launchArgs: string[] = [
+      '--disable-features=WebAuthenticationUseNativeWinApi,msImplicitSignIn,msSeamlessWebToBrowserSignIn,msWebToBrowserSignIn,CloudApAuth',
+      '--auth-server-allowlist=_',
+    ];
     if (process.platform === 'linux') {
       launchArgs.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage');
     }
@@ -323,9 +465,48 @@ export async function startApamaWebLoginSession(options?: {
       ...(launchArgs.length > 0 ? { args: launchArgs } : {}),
     });
 
+    // Block Windows Hello / platform passkey requests before any page script executes
+    await context.addInitScript(BLOCK_WEBAUTHN_INIT_SCRIPT);
+
     const page = context.pages()[0] || (await context.newPage());
     s.context = context;
     s.page = page;
+
+    // Also suppress native OS WebAuthn UI at the Chromium CDP engine level
+    try {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('WebAuthn.enable', { enableUI: false });
+    } catch {
+      // Ignore if CDP WebAuthn domain is unavailable
+    }
+
+    // Ensure Entra ID shows account selection instead of silently auto-selecting the host's Windows default account
+    let injectedPromptOnce = false;
+    await page.route('https://login.microsoftonline.com/**/oauth2/**', async (route) => {
+      const req = route.request();
+      if (
+        !injectedPromptOnce &&
+        req.isNavigationRequest() &&
+        req.frame() === page.mainFrame() &&
+        req.url().includes('/authorize')
+      ) {
+        try {
+          const u = new URL(req.url());
+          if (!u.searchParams.get('prompt')) {
+            u.searchParams.set('prompt', 'select_account');
+            injectedPromptOnce = true;
+            await route.fulfill({
+              status: 302,
+              headers: { location: u.toString() },
+            });
+            return;
+          }
+        } catch {
+          // fall through
+        }
+      }
+      await route.continue();
+    });
 
     if (switchAccount) {
       await context.clearCookies().catch(() => {});
@@ -351,7 +532,17 @@ export async function startApamaWebLoginSession(options?: {
     await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
     await page.waitForTimeout(1200);
 
-    const currentUrl = page.url();
+    let currentUrl = page.url();
+    s.lastUrl = currentUrl;
+
+    if (isTargetReadyUrl(currentUrl)) {
+      await finishAuthenticatedSession(s);
+      return getApamaWebLoginFrame();
+    }
+
+    // Automatically escape Windows default account (e.g. service.irh) / passkey screen so user gets a clean login form
+    await escapeWindowsDefaultAccountScreen(page, switchAccount);
+    currentUrl = page.url();
     s.lastUrl = currentUrl;
 
     if (isTargetReadyUrl(currentUrl)) {

@@ -168,8 +168,8 @@ async function tryAutoPickMicrosoftAccount(page) {
           chosen = candidates.find((c) => c.isSignedIn);
         }
 
-        // Priority 3: If only 1 non-service account tile exists, click it
-        if (!chosen && candidates.length === 1) {
+        // Priority 3: If only 1 non-service account tile exists (never auto-pick "Connected to Windows" machine default account), click it
+        if (!chosen && candidates.length === 1 && !candidates[0].isConnectedOnly) {
           chosen = candidates[0];
         }
 
@@ -231,7 +231,10 @@ async function scrapeWithMode(headless) {
   );
   emitProgress("launch", 12, "Starting secure browser session...", `Using ${browserLabel}`);
 
-  const launchArgs = [];
+  const launchArgs = [
+    "--disable-features=WebAuthenticationUseNativeWinApi,msImplicitSignIn,msSeamlessWebToBrowserSignIn,msWebToBrowserSignIn,CloudApAuth",
+    "--auth-server-allowlist=_",
+  ];
   if (process.platform === "linux") {
     launchArgs.push("--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage");
     if (!headless) {
@@ -249,8 +252,48 @@ async function scrapeWithMode(headless) {
 
   const context = await chromium.launchPersistentContext(profileDir, launchOptions);
 
+  // Prevent headless background checks from ever triggering Windows Hello / native passkey popups on the server
+  await context.addInitScript(() => {
+    try {
+      if (typeof window.PublicKeyCredential !== "undefined") {
+        Object.defineProperty(
+          window.PublicKeyCredential,
+          "isUserVerifyingPlatformAuthenticatorAvailable",
+          { value: () => Promise.resolve(false), configurable: true }
+        );
+        if (typeof window.PublicKeyCredential.isConditionalMediationAvailable === "function") {
+          Object.defineProperty(window.PublicKeyCredential, "isConditionalMediationAvailable", {
+            value: () => Promise.resolve(false),
+            configurable: true,
+          });
+        }
+      }
+      if (navigator.credentials) {
+        const origGet = navigator.credentials.get?.bind(navigator.credentials);
+        if (origGet) {
+          navigator.credentials.get = (options) => {
+            if (options && options.publicKey) {
+              return Promise.reject(
+                new DOMException("Platform passkey disabled in background sync.", "NotAllowedError")
+              );
+            }
+            return origGet(options);
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+  });
+
   try {
     const page = context.pages()[0] || (await context.newPage());
+    try {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("WebAuthn.enable", { enableUI: false });
+    } catch {
+      // ignore if CDP WebAuthn is unavailable
+    }
     console.log(`[2/4] Adrese gidiliyor: ${targetUrl}`);
     emitProgress("navigate", 26, "Connecting to UNDP APAMA...", targetUrl);
     await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
