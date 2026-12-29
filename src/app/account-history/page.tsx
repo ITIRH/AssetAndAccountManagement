@@ -177,8 +177,25 @@ function AccountHistoryContent() {
       <ApamaWebLoginModal
         open={loginModalOpen}
         onClose={() => setLoginModalOpen(false)}
-        onAuthenticated={() => {
+        onAuthenticated={(signedInUser) => {
           setLoginModalOpen(false);
+          setHistoryData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  schedule: {
+                    ...prev.schedule,
+                    lastStatus: 'running',
+                    lastError: null,
+                    isRunning: true,
+                    signedInUserName: signedInUser?.name ?? prev.schedule.signedInUserName ?? null,
+                    signedInUserEmail: signedInUser?.email ?? prev.schedule.signedInUserEmail ?? null,
+                    preferredLoginEmail:
+                      signedInUser?.email ?? prev.schedule.preferredLoginEmail ?? null,
+                  },
+                }
+              : prev
+          );
           void handleSyncLiveAccounts({ interactive: false });
         }}
       />

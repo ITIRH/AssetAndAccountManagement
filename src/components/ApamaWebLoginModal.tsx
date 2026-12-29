@@ -19,7 +19,7 @@ interface ApamaWebLoginModalProps {
   open: boolean;
   switchAccount?: boolean;
   onClose: () => void;
-  onAuthenticated: () => void;
+  onAuthenticated: (signedInUser?: { name: string | null; email: string | null } | null) => void;
 }
 
 export default function ApamaWebLoginModal({
@@ -47,7 +47,7 @@ export default function ApamaWebLoginModal({
     if (next.status === 'authenticated' && !completedRef.current) {
       completedRef.current = true;
       toast.success('Microsoft SSO sign-in completed. Syncing APAMA now...');
-      onAuthRef.current();
+      onAuthRef.current(next.signedInUser ?? null);
     }
   }, []);
 

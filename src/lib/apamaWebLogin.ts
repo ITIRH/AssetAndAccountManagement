@@ -24,6 +24,10 @@ export interface ApamaWebLoginFrame {
   height: number;
   screenshot: string | null;
   updatedAt: number;
+  signedInUser?: {
+    name: string | null;
+    email: string | null;
+  } | null;
 }
 
 const VIEWPORT_WIDTH = 1024;
@@ -149,8 +153,25 @@ async function extractIdentityFromPage(
       let email: string | null = null;
       let name: string | null = null;
 
-      // 0. If on APAMA host, check Azure EasyAuth /.auth/me and APAMA header table
+      // 0. If on APAMA host, check APAMA header table & Azure EasyAuth /.auth/me
       if (window.location.hostname.toLowerCase().includes('apama')) {
+        // APAMA top banner table: ["", "", "APAMA UNDP Account Provisioning and Management Application", "Fatih Yavuz"]
+        const rows = [...document.querySelectorAll<HTMLTableRowElement>('table tr')];
+        for (const tr of rows) {
+          const cells = [...tr.cells].map((c) => clean(c.textContent));
+          if (cells.some((c) => /APAMA\s+UNDP\s+Account\s+Provisioning/i.test(c))) {
+            for (let i = cells.length - 1; i >= 0; i--) {
+              const txt = cells[i];
+              if (!txt || /APAMA|UNDP Account Provisioning/i.test(txt)) continue;
+              name = txt;
+              const m = txt.match(emailRe);
+              if (m && !email) email = m[0].toLowerCase();
+              break;
+            }
+            if (name) break;
+          }
+        }
+
         try {
           const resp = await fetch('/.auth/me', { credentials: 'include' });
           if (resp.ok) {
@@ -160,40 +181,32 @@ async function extractIdentityFromPage(
               email = first.user_id.trim().toLowerCase();
             }
             const claims = Array.isArray(first?.user_claims) ? first.user_claims : [];
-            const findClaim = (suffixes: string[]) =>
-              claims.find((c: { typ?: string; val?: string }) =>
-                suffixes.some((suf) => String(c?.typ || '').toLowerCase().endsWith(suf))
-              )?.val;
+            const findClaim = (names: string[]) => {
+              for (const target of names) {
+                const hit = claims.find((c: { typ?: string; val?: string }) => {
+                  const t = String(c?.typ || '').toLowerCase();
+                  return t === target || t.endsWith(`/${target}`);
+                });
+                if (typeof hit?.val === 'string' && hit.val.trim()) {
+                  return hit.val.trim();
+                }
+              }
+              return null;
+            };
             const cEmail = findClaim(['emailaddress', 'preferred_username', 'upn', 'unique_name', 'email']);
-            const cName = findClaim(['/name', 'name']);
-            if (!email && typeof cEmail === 'string' && emailRe.test(cEmail)) {
-              email = cEmail.trim().toLowerCase();
+            const cGiven = findClaim(['givenname', 'given_name']);
+            const cSurname = findClaim(['surname', 'family_name']);
+            const cFullName = findClaim(['name', 'displayname']);
+            const combinedName = [cGiven, cSurname].filter(Boolean).join(' ').trim();
+            if (!email && cEmail && emailRe.test(cEmail)) {
+              email = cEmail.toLowerCase();
             }
-            if (typeof cName === 'string' && cName.trim()) {
-              name = cName.trim();
+            if (!name) {
+              name = combinedName || cFullName || null;
             }
           }
         } catch {
           // /.auth/me may be disabled; ignore
-        }
-
-        // APAMA top banner table: ["", "", "APAMA UNDP Account Provisioning and Management Application", "Fatih Yavuz"]
-        if (!name) {
-          const rows = [...document.querySelectorAll<HTMLTableRowElement>('table tr')];
-          for (const tr of rows) {
-            const cells = [...tr.cells].map((c) => clean(c.textContent));
-            if (cells.some((c) => /APAMA\s+UNDP\s+Account\s+Provisioning/i.test(c))) {
-              for (let i = cells.length - 1; i >= 0; i--) {
-                const txt = cells[i];
-                if (!txt || /APAMA|UNDP Account Provisioning/i.test(txt)) continue;
-                name = txt;
-                const m = txt.match(emailRe);
-                if (m && !email) email = m[0].toLowerCase();
-                break;
-              }
-              if (name) break;
-            }
-          }
         }
       }
 
@@ -585,6 +598,10 @@ export async function getApamaWebLoginFrame(): Promise<ApamaWebLoginFrame> {
       height: VIEWPORT_HEIGHT,
       screenshot: s.lastScreenshot,
       updatedAt: Date.now(),
+      signedInUser:
+        s.detectedName || s.detectedEmail
+          ? { name: s.detectedName, email: s.detectedEmail }
+          : null,
     };
   }
 
@@ -604,6 +621,10 @@ export async function getApamaWebLoginFrame(): Promise<ApamaWebLoginFrame> {
       height: VIEWPORT_HEIGHT,
       screenshot: s.lastScreenshot,
       updatedAt: Date.now(),
+      signedInUser:
+        s.detectedName || s.detectedEmail
+          ? { name: s.detectedName, email: s.detectedEmail }
+          : null,
     };
   }
 

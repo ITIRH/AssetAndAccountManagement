@@ -355,18 +355,27 @@ async function scrapeWithMode(headless) {
             signedInEmail = first.user_id.trim().toLowerCase();
           }
           const claims = Array.isArray(first?.user_claims) ? first.user_claims : [];
-          const findClaim = (suffixes) =>
-            claims.find((c) =>
-              suffixes.some((suf) => String(c?.typ || "").toLowerCase().endsWith(suf))
-            )?.val;
+          const findClaim = (names) => {
+            for (const target of names) {
+              const hit = claims.find((c) => {
+                const t = String(c?.typ || "").toLowerCase();
+                return t === target || t.endsWith("/" + target);
+              });
+              if (typeof hit?.val === "string" && hit.val.trim()) {
+                return hit.val.trim();
+              }
+            }
+            return null;
+          };
           const cEmail = findClaim(["emailaddress", "preferred_username", "upn", "unique_name", "email"]);
-          const cName = findClaim(["/name", "name"]);
-          if (!signedInEmail && typeof cEmail === "string" && emailRe.test(cEmail)) {
-            signedInEmail = cEmail.trim().toLowerCase();
+          const cGiven = findClaim(["givenname", "given_name"]);
+          const cSurname = findClaim(["surname", "family_name"]);
+          const cFullName = findClaim(["name", "displayname"]);
+          const combinedName = [cGiven, cSurname].filter(Boolean).join(" ").trim();
+          if (!signedInEmail && cEmail && emailRe.test(cEmail)) {
+            signedInEmail = cEmail.toLowerCase();
           }
-          if (typeof cName === "string" && cName.trim()) {
-            signedInName = cName.trim();
-          }
+          signedInName = combinedName || cFullName || null;
         }
       } catch {
         // Ignore if /.auth/me is unavailable

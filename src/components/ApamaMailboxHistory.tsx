@@ -243,10 +243,15 @@ export default function ApamaMailboxHistory({
           }
         }
 
+        // Keep top-bar account & auth status synchronized while checking
+        // (avoid regressing to stale auth_required in the brief moment before the new sync writes 'running')
+        if (!syncing || nextSchedule.lastStatus !== 'auth_required') {
+          onScheduleUpdated(nextSchedule);
+        }
+
         if (!nextSchedule.isRunning && wasBackgroundRunningRef.current && !syncing) {
           wasBackgroundRunningRef.current = false;
           setLiveProgress(null);
-          onScheduleUpdated(nextSchedule);
           void onRefreshHistory();
         }
       } catch {
@@ -676,8 +681,8 @@ export default function ApamaMailboxHistory({
         </div>
       )}
 
-      {/* Auth Warning Only When Needed */}
-      {authRequired && (
+      {/* Auth Warning Only When Needed (hidden while actively checking) */}
+      {authRequired && !isChecking && (
         <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
@@ -1115,9 +1120,20 @@ export default function ApamaMailboxHistory({
             void onRefreshHistory();
           }
         }}
-        onAuthenticated={() => {
+        onAuthenticated={(signedInUser) => {
           setLoginModalOpen(false);
           setLoginSwitchAccount(false);
+          if (schedule) {
+            onScheduleUpdated({
+              ...schedule,
+              lastStatus: 'running',
+              lastError: null,
+              isRunning: true,
+              signedInUserName: signedInUser?.name ?? schedule.signedInUserName ?? null,
+              signedInUserEmail: signedInUser?.email ?? schedule.signedInUserEmail ?? null,
+              preferredLoginEmail: signedInUser?.email ?? schedule.preferredLoginEmail ?? null,
+            });
+          }
           void onSync({ interactive: false });
         }}
       />
