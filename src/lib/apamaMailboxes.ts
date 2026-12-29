@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import {
   DEFAULT_APAMA_UNIT_ID,
   buildUnitAccountsUrl,
   extractReportTakenFromRawPayload,
+  extractSignedInUserFromRawPayload,
   getLocalDateKey,
   readRawUnitAccountsCache,
   recordApamaCheckFailure,
@@ -13,16 +13,158 @@ import {
   resolveDataRoot,
   writeScheduleConfig,
   type ApamaCheckTrigger,
+  type ApamaSignedInUser,
   type ApamaSnapshotSummary,
   type ApamaUnitAccountsDataset,
 } from './apamaHistoryCore.mjs';
 import { isApamaWebLoginActive, waitForApamaWebLoginToFinish } from './apamaWebLogin';
 
-const execFileAsync = promisify(execFile);
-
 export const DEFAULT_APAMA_UNIT = 'CO/RSCTR';
 export const APAMA_BASE_URL = 'https://apama.undp.org/wf/MailboxCountDetails';
 export { DEFAULT_APAMA_UNIT_ID };
+
+export type ApamaSyncStep =
+  | 'launch'
+  | 'navigate'
+  | 'sso'
+  | 'loading_table'
+  | 'extracting'
+  | 'comparing'
+  | 'done';
+
+export interface ApamaSyncProgress {
+  running: boolean;
+  step: ApamaSyncStep;
+  percent: number;
+  message: string;
+  detail: string | null;
+  startedAt: string;
+  updatedAt: string;
+}
+
+const VALID_SYNC_STEPS = new Set<ApamaSyncStep>([
+  'launch',
+  'navigate',
+  'sso',
+  'loading_table',
+  'extracting',
+  'comparing',
+  'done',
+]);
+
+const globalForSync = globalThis as typeof globalThis & {
+  __apamaSyncProgress?: ApamaSyncProgress | null;
+  __apamaInFlightQuarterlySync?: Promise<ApamaMailboxDataset> | null;
+  __apamaInFlightUnitAccountsSync?: Promise<ApamaUnitAccountsSyncResult> | null;
+};
+
+export function getApamaSyncProgress(): ApamaSyncProgress | null {
+  return globalForSync.__apamaSyncProgress ?? null;
+}
+
+function setApamaSyncProgress(
+  step: ApamaSyncStep,
+  percent: number,
+  message: string,
+  detail: string | null = null,
+  running = true
+) {
+  const now = new Date().toISOString();
+  const prevStarted = globalForSync.__apamaSyncProgress?.running
+    ? globalForSync.__apamaSyncProgress.startedAt
+    : now;
+  globalForSync.__apamaSyncProgress = {
+    running,
+    step,
+    percent: Math.max(0, Math.min(100, Math.round(percent))),
+    message,
+    detail: detail || null,
+    startedAt: prevStarted,
+    updatedAt: now,
+  };
+}
+
+function clearApamaSyncProgress() {
+  globalForSync.__apamaSyncProgress = null;
+}
+
+function runScraperWithProgress(
+  cliArgs: string[],
+  timeoutMs = 320_000
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, cliArgs, {
+      cwd: process.cwd(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let lineBuffer = '';
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore kill errors
+      }
+    }, timeoutMs);
+
+    const handleLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('[PROGRESS]')) return;
+      const body = trimmed.slice('[PROGRESS]'.length).trim();
+      const [rawStep, rawPercent, rawMessage, rawDetail] = body.split('|');
+      const step = VALID_SYNC_STEPS.has(rawStep as ApamaSyncStep)
+        ? (rawStep as ApamaSyncStep)
+        : 'navigate';
+      const parsedPct = Number.parseInt(rawPercent || '', 10);
+      const percent = Number.isFinite(parsedPct) ? parsedPct : 25;
+      const message = (rawMessage || 'Checking APAMA...').trim();
+      const detail = (rawDetail || '').trim() || null;
+      setApamaSyncProgress(step, percent, message, detail, true);
+    };
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      stdout += text;
+      lineBuffer += text;
+      const lines = lineBuffer.split(/\r?\n/);
+      lineBuffer = lines.pop() || '';
+      for (const line of lines) handleLine(line);
+    });
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (lineBuffer.trim()) handleLine(lineBuffer);
+      if (timedOut) {
+        const err = new Error('APAMA sync timed out.');
+        (err as { stderr?: string }).stderr = stderr;
+        reject(err);
+        return;
+      }
+      if (code !== 0) {
+        const err = new Error(stderr.trim() || `APAMA scraper exited with code ${code}.`);
+        (err as { stderr?: string }).stderr = stderr;
+        reject(err);
+        return;
+      }
+      resolve({ stdout, stderr });
+    });
+  });
+}
 
 export interface ApamaMailboxRecord {
   no: number;
@@ -168,6 +310,24 @@ export function readApamaCache(): ApamaMailboxDataset {
   };
 }
 
+export function readCachedApamaSignedInUser(): ApamaSignedInUser | null {
+  const unitParsed = readRawUnitAccountsCache(process.cwd());
+  if (unitParsed?.signedInUser && (unitParsed.signedInUser.name || unitParsed.signedInUser.email)) {
+    return unitParsed.signedInUser;
+  }
+  const quarterlyPath = getCacheJsonPath();
+  if (fs.existsSync(quarterlyPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(quarterlyPath, 'utf8'));
+      const found = extractSignedInUserFromRawPayload(parsed);
+      if (found && (found.name || found.email)) return found;
+    } catch {
+      // ignore parse error
+    }
+  }
+  return null;
+}
+
 export function readApamaUnitAccountsCache(): ApamaUnitAccountsDataset {
   const parsed = readRawUnitAccountsCache(process.cwd());
   if (!parsed) {
@@ -185,15 +345,15 @@ export function readApamaUnitAccountsCache(): ApamaUnitAccountsDataset {
   return parsed;
 }
 
-let inFlightQuarterlySync: Promise<ApamaMailboxDataset> | null = null;
-let inFlightUnitAccountsSync: Promise<ApamaUnitAccountsSyncResult> | null = null;
-
 export function isApamaSyncRunning(): boolean {
-  return inFlightUnitAccountsSync !== null || inFlightQuarterlySync !== null;
+  return (
+    Boolean(globalForSync.__apamaInFlightUnitAccountsSync) ||
+    Boolean(globalForSync.__apamaInFlightQuarterlySync)
+  );
 }
 
 export function isApamaUnitAccountsSyncRunning(): boolean {
-  return inFlightUnitAccountsSync !== null;
+  return Boolean(globalForSync.__apamaInFlightUnitAccountsSync);
 }
 
 export function isAuthRequiredMessage(message: string): boolean {
@@ -210,8 +370,8 @@ export async function syncApamaFromEdge(options?: {
   interactive?: boolean;
   noFallback?: boolean;
 }): Promise<ApamaMailboxDataset> {
-  if (inFlightQuarterlySync) {
-    return inFlightQuarterlySync;
+  if (globalForSync.__apamaInFlightQuarterlySync) {
+    return globalForSync.__apamaInFlightQuarterlySync;
   }
   await waitForApamaWebLoginToFinish();
   if (isApamaWebLoginActive()) {
@@ -227,14 +387,19 @@ export async function syncApamaFromEdge(options?: {
 
   const cliArgs = [scriptPath, targetUrl, '--mode=mailbox-count', '--no-history', '--headless', '--no-fallback'];
 
-  inFlightQuarterlySync = (async () => {
+  globalForSync.__apamaInFlightQuarterlySync = (async () => {
     try {
-      await execFileAsync(process.execPath, cliArgs, {
-        cwd: process.cwd(),
-        timeout: 320_000,
-        maxBuffer: 4 * 1024 * 1024,
-      });
-      return readApamaCache();
+      setApamaSyncProgress('launch', 8, 'Starting APAMA quarterly sync...', 'Initializing browser');
+      await runScraperWithProgress(cliArgs, 320_000);
+      const cached = readApamaCache();
+      const user = readCachedApamaSignedInUser();
+      if (user?.name || user?.email) {
+        writeScheduleConfig({
+          ...(user.name ? { signedInUserName: user.name } : {}),
+          ...(user.email ? { signedInUserEmail: user.email, preferredLoginEmail: user.email } : {}),
+        });
+      }
+      return cached;
     } catch (err) {
       const stderr =
         typeof err === 'object' && err && 'stderr' in err
@@ -248,11 +413,12 @@ export async function syncApamaFromEdge(options?: {
       }
       throw new Error(message);
     } finally {
-      inFlightQuarterlySync = null;
+      clearApamaSyncProgress();
+      globalForSync.__apamaInFlightQuarterlySync = null;
     }
   })();
 
-  return inFlightQuarterlySync;
+  return globalForSync.__apamaInFlightQuarterlySync;
 }
 
 /**
@@ -264,8 +430,8 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
   noFallback?: boolean;
   trigger?: ApamaCheckTrigger;
 }): Promise<ApamaUnitAccountsSyncResult> {
-  if (inFlightUnitAccountsSync) {
-    return inFlightUnitAccountsSync;
+  if (globalForSync.__apamaInFlightUnitAccountsSync) {
+    return globalForSync.__apamaInFlightUnitAccountsSync;
   }
   await waitForApamaWebLoginToFinish();
   if (isApamaWebLoginActive()) {
@@ -283,9 +449,10 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
 
   const cliArgs = [scriptPath, targetUrl, '--mode=unit-accounts', '--no-history', '--headless', '--no-fallback'];
 
-  inFlightUnitAccountsSync = (async () => {
+  globalForSync.__apamaInFlightUnitAccountsSync = (async () => {
     const attemptAt = new Date().toISOString();
     const attemptDateKey = getLocalDateKey(attemptAt);
+    setApamaSyncProgress('launch', 8, 'Starting live APAMA check...', 'Preparing browser session');
     writeScheduleConfig({
       unitId: safeUnitId,
       lastAttemptAt: attemptAt,
@@ -295,11 +462,14 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
     });
 
     try {
-      await execFileAsync(process.execPath, cliArgs, {
-        cwd: process.cwd(),
-        timeout: 320_000,
-        maxBuffer: 4 * 1024 * 1024,
-      });
+      await runScraperWithProgress(cliArgs, 320_000);
+
+      setApamaSyncProgress(
+        'comparing',
+        93,
+        'Comparing accounts & archiving snapshot...',
+        'Detecting added, removed, and updated accounts'
+      );
 
       const dataset = readApamaUnitAccountsCache();
       const recordedAt = dataset.scrapedAt || new Date().toISOString();
@@ -309,9 +479,19 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
         forceRecord: true,
       });
 
+      const identityPatch: Record<string, string> = {};
+      if (dataset.signedInUser?.name) {
+        identityPatch.signedInUserName = dataset.signedInUser.name;
+      }
+      if (dataset.signedInUser?.email) {
+        identityPatch.signedInUserEmail = dataset.signedInUser.email;
+        identityPatch.preferredLoginEmail = dataset.signedInUser.email;
+      }
+
       writeScheduleConfig({
         unitId: dataset.unitId,
         unit: dataset.unit,
+        ...identityPatch,
         lastAttemptAt: recordedAt,
         lastAttemptDateKey: getLocalDateKey(recordedAt),
         lastSuccessAt: recordedAt,
@@ -319,6 +499,16 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
         lastStatus: 'success',
         lastError: null,
       });
+
+      setApamaSyncProgress(
+        'done',
+        100,
+        `Checked ${dataset.totalCount} live accounts`,
+        snapshot.hasChanges
+          ? `+${snapshot.addedCount} added, -${snapshot.removedCount} removed, ~${snapshot.modifiedCount} updated`
+          : 'No account changes since previous check',
+        false
+      );
 
       return {
         ...dataset,
@@ -360,9 +550,10 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
 
       throw new Error(cleanMessage);
     } finally {
-      inFlightUnitAccountsSync = null;
+      clearApamaSyncProgress();
+      globalForSync.__apamaInFlightUnitAccountsSync = null;
     }
   })();
 
-  return inFlightUnitAccountsSync;
+  return globalForSync.__apamaInFlightUnitAccountsSync;
 }

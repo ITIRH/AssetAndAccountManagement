@@ -32,7 +32,9 @@ export async function POST(request: NextRequest) {
           { status: 409 }
         );
       }
-      const frame = await startApamaWebLoginSession();
+      const frame = await startApamaWebLoginSession({
+        switchAccount: Boolean(body?.switchAccount),
+      });
       return NextResponse.json(frame, { headers: { 'Cache-Control': 'no-store' } });
     }
 

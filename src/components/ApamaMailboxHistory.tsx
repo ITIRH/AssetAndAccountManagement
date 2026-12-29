@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Copy,
   Download,
@@ -15,12 +16,16 @@ import {
   FileSpreadsheet,
   History,
   KeyRound,
+  Loader2,
+  LogOut,
   PauseCircle,
   PlayCircle,
   PlusCircle,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
+  UserCheck,
   UserMinus,
   UserPlus,
   X,
@@ -34,11 +39,37 @@ import type {
   ApamaScheduleRuntimeStatus,
   ApamaSnapshotSummary,
 } from '@/lib/apamaHistory';
+import type { ApamaSyncProgress, ApamaSyncStep } from '@/lib/apamaMailboxes';
 import { copyTextSafely } from '@/lib/clipboard';
 import { toast } from '@/components/ToastProvider';
 import ApamaWebLoginModal from '@/components/ApamaWebLoginModal';
 
 type ChangeFilter = 'all' | 'added' | 'removed' | 'modified';
+
+const CHECK_PIPELINE_STAGES: Array<{
+  id: string;
+  label: string;
+  steps: ApamaSyncStep[];
+}> = [
+  { id: 'browser', label: 'Browser', steps: ['launch'] },
+  { id: 'connect', label: 'APAMA', steps: ['navigate'] },
+  { id: 'sso', label: 'SSO Auth', steps: ['sso'] },
+  { id: 'fetch', label: 'Fetch Accounts', steps: ['loading_table', 'extracting'] },
+  { id: 'compare', label: 'Compare & Save', steps: ['comparing', 'done'] },
+];
+
+function getPipelineStageIndex(step: ApamaSyncStep | undefined): number {
+  if (!step) return 0;
+  const idx = CHECK_PIPELINE_STAGES.findIndex((stage) => stage.steps.includes(step));
+  return idx === -1 ? 0 : idx;
+}
+
+function formatElapsedTime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 interface ApamaMailboxHistoryProps {
   history: ApamaHistoryApiResponse | null;
@@ -130,12 +161,112 @@ export default function ApamaMailboxHistory({
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [draftCheckTime, setDraftCheckTime] = useState<string | null>(null);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [loginSwitchAccount, setLoginSwitchAccount] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+
+  const [liveProgress, setLiveProgress] = useState<ApamaSyncProgress | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const checkStartedMsRef = useRef<number | null>(null);
+  const wasBackgroundRunningRef = useRef(false);
 
   const summary = history?.summary;
   const schedule = history?.schedule;
   const events = useMemo(() => history?.events ?? [], [history?.events]);
   const accounts = useMemo(() => history?.accounts ?? [], [history?.accounts]);
   const snapshots = useMemo(() => history?.snapshots ?? [], [history?.snapshots]);
+
+  const isChecking = syncing || Boolean(schedule?.isRunning);
+  const authRequired = schedule?.lastStatus === 'auth_required';
+  const activeAccountName = schedule?.signedInUserName || null;
+  const activeAccountEmail = schedule?.signedInUserEmail || schedule?.preferredLoginEmail || null;
+  const activeAccountLabel = activeAccountName || activeAccountEmail;
+  const isSignedIn = !authRequired && Boolean(activeAccountLabel);
+
+  // Close account popover on outside click or Escape
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [accountMenuOpen]);
+
+  // Tick elapsed timer & poll live backend progress while checking
+  useEffect(() => {
+    if (!isChecking) {
+      checkStartedMsRef.current = null;
+      return;
+    }
+
+    const initialStart = schedule?.syncProgress?.startedAt
+      ? new Date(schedule.syncProgress.startedAt).getTime()
+      : Date.now();
+    checkStartedMsRef.current = Number.isFinite(initialStart) ? initialStart : Date.now();
+
+    let cancelled = false;
+    let inFlight = false;
+    if (!syncing && schedule?.isRunning) {
+      wasBackgroundRunningRef.current = true;
+    }
+
+    const tickTimer = setInterval(() => {
+      if (cancelled || !checkStartedMsRef.current) return;
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - checkStartedMsRef.current) / 1000)));
+    }, 500);
+
+    const pollProgress = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const res = await fetch('/api/mailboxes/schedule', { cache: 'no-store' });
+        if (!res.ok || cancelled) return;
+        const nextSchedule = (await res.json()) as ApamaScheduleRuntimeStatus;
+        if (cancelled) return;
+
+        if (nextSchedule.syncProgress) {
+          setLiveProgress(nextSchedule.syncProgress);
+          const started = new Date(nextSchedule.syncProgress.startedAt).getTime();
+          if (Number.isFinite(started)) {
+            checkStartedMsRef.current = started;
+            setElapsedSeconds(Math.max(0, Math.floor((Date.now() - started) / 1000)));
+          }
+        }
+
+        if (!nextSchedule.isRunning && wasBackgroundRunningRef.current && !syncing) {
+          wasBackgroundRunningRef.current = false;
+          setLiveProgress(null);
+          onScheduleUpdated(nextSchedule);
+          void onRefreshHistory();
+        }
+      } catch {
+        // Retry on next tick
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void pollProgress();
+    const intervalId = setInterval(() => {
+      void pollProgress();
+    }, 700);
+
+    return () => {
+      cancelled = true;
+      clearInterval(tickTimer);
+      clearInterval(intervalId);
+    };
+  }, [isChecking, syncing, schedule?.isRunning, schedule?.syncProgress?.startedAt, onScheduleUpdated, onRefreshHistory]);
 
   const checkTimeInput = draftCheckTime ?? schedule?.checkTime ?? '09:00';
   const timeChanged = Boolean(schedule && checkTimeInput !== schedule.checkTime);
@@ -304,9 +435,25 @@ export default function ApamaMailboxHistory({
     );
   }
 
-  const handleInteractiveSignIn = () => {
+  const handleInteractiveSignIn = (switchAccount = false) => {
+    setAccountMenuOpen(false);
+    setLoginSwitchAccount(switchAccount);
     setLoginModalOpen(true);
   };
+
+  const handleStartCheck = () => {
+    setLiveProgress(null);
+    setElapsedSeconds(0);
+    void onSync({ interactive: false });
+  };
+
+  const activeProgress = isChecking ? liveProgress ?? schedule?.syncProgress ?? null : null;
+  const activeStep: ApamaSyncStep = activeProgress?.step ?? 'launch';
+  const activeStageIndex = getPipelineStageIndex(activeStep);
+  const displayElapsed = isChecking ? elapsedSeconds : 0;
+  const progressPercent = activeProgress?.percent ?? Math.min(22, 8 + displayElapsed * 2);
+  const progressMessage = activeProgress?.message ?? 'Starting live APAMA check...';
+  const progressDetail = activeProgress?.detail ?? 'Preparing secure headless browser session';
 
   return (
     <div className="space-y-4">
@@ -364,29 +511,173 @@ export default function ApamaMailboxHistory({
 
           <button
             type="button"
-            disabled={syncing}
-            onClick={() => onSync({ interactive: false })}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#006EB5] hover:bg-[#005590] text-white font-semibold transition-colors disabled:opacity-60"
+            disabled={isChecking}
+            onClick={handleStartCheck}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#006EB5] hover:bg-[#005590] text-white font-semibold transition-colors disabled:opacity-70"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>{syncing ? 'Checking...' : 'Check Now'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin' : ''}`} />
+            <span>{isChecking ? `Checking (${progressPercent}%)` : 'Check Now'}</span>
           </button>
 
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={handleInteractiveSignIn}
-            title="Sign in to Microsoft SSO directly in your browser"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold transition-colors disabled:opacity-60"
-          >
-            <KeyRound className="w-3.5 h-3.5 text-amber-600" />
-            <span className="hidden sm:inline">Sign In</span>
-          </button>
+          {isSignedIn ? (
+            <div ref={accountMenuRef} className="relative">
+              <button
+                type="button"
+                disabled={isChecking}
+                onClick={() => setAccountMenuOpen((open) => !open)}
+                title={`Signed in as ${activeAccountLabel}${
+                  activeAccountName && activeAccountEmail ? ` (${activeAccountEmail})` : ''
+                }`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold transition-colors disabled:opacity-60"
+              >
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                </span>
+                <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="max-w-[150px] truncate">{activeAccountLabel}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 opacity-70 transition-transform ${
+                    accountMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {accountMenuOpen && (
+                <div className="apama-panel-enter absolute right-0 mt-1.5 w-64 rounded-2xl bg-white border border-slate-200 shadow-xl z-30 overflow-hidden">
+                  <div className="px-3.5 py-3 bg-slate-50/80 border-b border-slate-200 space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>APAMA Session Active</span>
+                    </div>
+                    <p className="text-xs font-bold text-slate-900 truncate">
+                      {activeAccountName || activeAccountEmail}
+                    </p>
+                    {activeAccountName && activeAccountEmail && (
+                      <p className="text-[11px] font-mono text-slate-500 truncate">
+                        {activeAccountEmail}
+                      </p>
+                    )}
+                  </div>
+                  <div className="p-1.5 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => handleInteractiveSignIn(true)}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      <LogOut className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Switch Account</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInteractiveSignIn(false)}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-[#006EB5] shrink-0" />
+                      <span>Re-authenticate Session</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={isChecking}
+              onClick={() => handleInteractiveSignIn(false)}
+              title="Sign in to Microsoft SSO directly in your browser"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold transition-colors disabled:opacity-60"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+              <span className="hidden sm:inline">Sign In</span>
+            </button>
+          )}
         </div>
       </div>
 
+      {/* Live Animated Sync Progress Banner */}
+      {isChecking && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="apama-panel-enter bg-white rounded-2xl border border-sky-200 shadow-sm overflow-hidden"
+        >
+          <div className="px-4 py-3.5 bg-sky-50/70 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="relative flex items-center justify-center w-9 h-9 rounded-xl bg-white border border-sky-200 shadow-xs shrink-0">
+                  <span className="absolute inset-0 rounded-xl border-2 border-[#006EB5]/35 animate-ping" />
+                  <Loader2 className="w-4 h-4 text-[#006EB5] animate-spin relative" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900">
+                      {progressMessage}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-[#006EB5] border border-sky-200">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#006EB5] animate-pulse" />
+                      Live
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                    {progressDetail}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 text-xs">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-mono text-[11px] font-semibold text-slate-600">
+                  <Clock className="w-3 h-3 text-slate-400" />
+                  {formatElapsedTime(displayElapsed)}
+                </span>
+                <span className="min-w-[44px] text-right font-mono font-bold text-[#006EB5]">
+                  {progressPercent}%
+                </span>
+              </div>
+            </div>
+
+            {/* Smooth Animated Shimmer Progress Bar */}
+            <div className="h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+              <div
+                style={{ width: `${Math.max(8, progressPercent)}%` }}
+                className="apama-progress-shimmer h-full rounded-full bg-gradient-to-r from-[#006EB5] via-sky-500 to-cyan-400 transition-all duration-500 ease-out"
+              />
+            </div>
+
+            {/* 5-Stage Real-Time Pipeline Stepper */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-0.5">
+              {CHECK_PIPELINE_STAGES.map((stage, idx) => {
+                const completed = idx < activeStageIndex || activeStep === 'done';
+                const current = idx === activeStageIndex && activeStep !== 'done';
+                return (
+                  <div
+                    key={stage.id}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-all ${
+                      completed
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : current
+                          ? 'bg-white text-[#006EB5] border-sky-200 shadow-xs'
+                          : 'bg-slate-50/70 text-slate-400 border-slate-200/70'
+                    }`}
+                  >
+                    {completed ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    ) : current ? (
+                      <Loader2 className="w-3.5 h-3.5 text-[#006EB5] animate-spin shrink-0" />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-slate-300 mx-0.5 shrink-0" />
+                    )}
+                    <span className="truncate">{stage.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Auth Warning Only When Needed */}
-      {schedule?.lastStatus === 'auth_required' && (
+      {authRequired && (
         <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
@@ -394,8 +685,8 @@ export default function ApamaMailboxHistory({
           </div>
           <button
             type="button"
-            disabled={syncing}
-            onClick={handleInteractiveSignIn}
+            disabled={isChecking}
+            onClick={() => handleInteractiveSignIn(false)}
             className="shrink-0 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
           >
             Sign In &amp; Check
@@ -815,9 +1106,18 @@ export default function ApamaMailboxHistory({
       )}
       <ApamaWebLoginModal
         open={loginModalOpen}
-        onClose={() => setLoginModalOpen(false)}
+        switchAccount={loginSwitchAccount}
+        onClose={() => {
+          const wasSwitching = loginSwitchAccount;
+          setLoginModalOpen(false);
+          setLoginSwitchAccount(false);
+          if (wasSwitching) {
+            void onRefreshHistory();
+          }
+        }}
         onAuthenticated={() => {
           setLoginModalOpen(false);
+          setLoginSwitchAccount(false);
           void onSync({ interactive: false });
         }}
       />

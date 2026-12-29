@@ -32,12 +32,18 @@ export interface ApamaUnitAccountRecord {
   updatedBy: string;
 }
 
+export interface ApamaSignedInUser {
+  name: string | null;
+  email: string | null;
+}
+
 export interface ApamaUnitAccountsDataset {
   url: string;
   unitId: string;
   unit: string;
   title: string;
   scrapedAt: string | null;
+  signedInUser?: ApamaSignedInUser | null;
   totalCount: number;
   records: ApamaUnitAccountRecord[];
   hasCache: boolean;
@@ -143,6 +149,8 @@ export interface ApamaScheduleConfig {
   unit: string;
   sourceUrl: string;
   preferredLoginEmail?: string | null;
+  signedInUserName?: string | null;
+  signedInUserEmail?: string | null;
   lastAttemptAt: string | null;
   lastAttemptDateKey: string | null;
   lastSuccessAt: string | null;
@@ -209,6 +217,7 @@ export declare function getScheduleConfigPath(projectRoot?: string): string;
 export declare function writeJsonAtomic(filePath: string, data: unknown): void;
 export declare function normalizeAccountKey(record: Partial<ApamaUnitAccountRecord>): string;
 export declare function extractReportTakenFromRawPayload(parsed: unknown): string | null;
+export declare function extractSignedInUserFromRawPayload(parsed: unknown): ApamaSignedInUser | null;
 export declare function parseRawUnitAccountsPayload(parsed: unknown): ApamaUnitAccountsDataset;
 export declare function readRawUnitAccountsCache(
   projectRoot?: string

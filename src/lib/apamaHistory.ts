@@ -70,11 +70,14 @@ export interface ApamaDailyTrendPoint {
   modifiedCount: number;
 }
 
+import type { ApamaSyncProgress } from './apamaMailboxes';
+
 export interface ApamaScheduleRuntimeStatus extends ApamaScheduleConfig {
   isRunning: boolean;
   checkedToday: boolean;
   nextRunAt: string | null;
   todayDateKey: string;
+  syncProgress?: ApamaSyncProgress | null;
 }
 
 export interface ApamaHistorySummary {

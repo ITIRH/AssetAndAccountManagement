@@ -17,12 +17,14 @@ import { toast } from '@/components/ToastProvider';
 
 interface ApamaWebLoginModalProps {
   open: boolean;
+  switchAccount?: boolean;
   onClose: () => void;
   onAuthenticated: () => void;
 }
 
 export default function ApamaWebLoginModal({
   open,
+  switchAccount = false,
   onClose,
   onAuthenticated,
 }: ApamaWebLoginModalProps) {
@@ -79,7 +81,7 @@ export default function ApamaWebLoginModal({
         const res = await fetch('/api/mailboxes/auth', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'start' }),
+          body: JSON.stringify({ action: 'start', switchAccount }),
           cache: 'no-store',
         });
         const json = await res.json();
@@ -113,7 +115,7 @@ export default function ApamaWebLoginModal({
         void closeRemoteSession();
       }
     };
-  }, [open, onClose, handleFrameUpdate, closeRemoteSession]);
+  }, [open, switchAccount, onClose, handleFrameUpdate, closeRemoteSession]);
 
   // Poll live screenshots while awaiting Microsoft SSO / MFA
   useEffect(() => {
@@ -256,9 +258,13 @@ export default function ApamaWebLoginModal({
               <KeyRound className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-bold text-slate-900">APAMA Microsoft SSO Sign-In</h3>
+              <h3 className="text-sm font-bold text-slate-900">
+                {switchAccount ? 'Switch APAMA Microsoft Account' : 'APAMA Microsoft SSO Sign-In'}
+              </h3>
               <p className="text-[11px] text-slate-500 truncate">
-                Click directly on the screen below and type, or use the input bar. Choose &ldquo;Stay signed in → Yes&rdquo;.
+                {switchAccount
+                  ? 'Previous session cleared. Sign in with the Microsoft account you want to use for APAMA.'
+                  : 'Click directly on the screen below and type, or use the input bar. Choose “Stay signed in → Yes”.'}
               </p>
             </div>
           </div>

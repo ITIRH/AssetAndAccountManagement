@@ -44,6 +44,7 @@ interface LoginSessionState {
   lastScreenshot: string | null;
   lastUrl: string;
   detectedEmail: string | null;
+  detectedName: string | null;
   inFlightScreenshot: Promise<string | null> | null;
 }
 
@@ -65,6 +66,7 @@ function getSession(): LoginSessionState {
       lastScreenshot: null,
       lastUrl: '',
       detectedEmail: null,
+      detectedName: null,
       inFlightScreenshot: null,
     };
   }
@@ -136,36 +138,101 @@ export async function closeApamaWebLoginSession(
   s.closing = false;
 }
 
-async function extractEmailFromPage(page: Page | null): Promise<string | null> {
-  if (!page || page.isClosed()) return null;
+async function extractIdentityFromPage(
+  page: Page | null
+): Promise<{ name: string | null; email: string | null }> {
+  if (!page || page.isClosed()) return { name: null, email: null };
   try {
-    return await page.evaluate(() => {
+    return await page.evaluate(async () => {
       const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
-      // 1. Microsoft login email input or displayed identity banner
-      const input = document.querySelector('input[name="loginfmt"], input[type="email"]') as HTMLInputElement | null;
-      if (input?.value && emailRe.test(input.value)) {
-        return input.value.trim().toLowerCase();
+      const clean = (s: string | null | undefined) => (s || '').replace(/\s+/g, ' ').trim();
+      let email: string | null = null;
+      let name: string | null = null;
+
+      // 0. If on APAMA host, check Azure EasyAuth /.auth/me and APAMA header table
+      if (window.location.hostname.toLowerCase().includes('apama')) {
+        try {
+          const resp = await fetch('/.auth/me', { credentials: 'include' });
+          if (resp.ok) {
+            const data = await resp.json();
+            const first = Array.isArray(data) ? data[0] : data;
+            if (typeof first?.user_id === 'string' && emailRe.test(first.user_id)) {
+              email = first.user_id.trim().toLowerCase();
+            }
+            const claims = Array.isArray(first?.user_claims) ? first.user_claims : [];
+            const findClaim = (suffixes: string[]) =>
+              claims.find((c: { typ?: string; val?: string }) =>
+                suffixes.some((suf) => String(c?.typ || '').toLowerCase().endsWith(suf))
+              )?.val;
+            const cEmail = findClaim(['emailaddress', 'preferred_username', 'upn', 'unique_name', 'email']);
+            const cName = findClaim(['/name', 'name']);
+            if (!email && typeof cEmail === 'string' && emailRe.test(cEmail)) {
+              email = cEmail.trim().toLowerCase();
+            }
+            if (typeof cName === 'string' && cName.trim()) {
+              name = cName.trim();
+            }
+          }
+        } catch {
+          // /.auth/me may be disabled; ignore
+        }
+
+        // APAMA top banner table: ["", "", "APAMA UNDP Account Provisioning and Management Application", "Fatih Yavuz"]
+        if (!name) {
+          const rows = [...document.querySelectorAll<HTMLTableRowElement>('table tr')];
+          for (const tr of rows) {
+            const cells = [...tr.cells].map((c) => clean(c.textContent));
+            if (cells.some((c) => /APAMA\s+UNDP\s+Account\s+Provisioning/i.test(c))) {
+              for (let i = cells.length - 1; i >= 0; i--) {
+                const txt = cells[i];
+                if (!txt || /APAMA|UNDP Account Provisioning/i.test(txt)) continue;
+                name = txt;
+                const m = txt.match(emailRe);
+                if (m && !email) email = m[0].toLowerCase();
+                break;
+              }
+              if (name) break;
+            }
+          }
+        }
       }
-      const displayName = document.querySelector('#displayName')?.textContent || '';
-      const dm = displayName.match(emailRe);
-      if (dm) return dm[0].toLowerCase();
+
+      // 1. Microsoft login email input or displayed identity banner
+      if (!email) {
+        const input = document.querySelector('input[name="loginfmt"], input[type="email"]') as HTMLInputElement | null;
+        if (input?.value && emailRe.test(input.value)) {
+          email = input.value.trim().toLowerCase();
+        }
+      }
+      if (!email) {
+        const displayName = document.querySelector('#displayName')?.textContent || '';
+        const dm = displayName.match(emailRe);
+        if (dm) email = dm[0].toLowerCase();
+      }
       // 2. Microsoft "Pick an account" tile marked "Signed in"
-      const tiles = [...document.querySelectorAll('[data-test-id], .table[role="button"], .tile')];
-      for (const el of tiles) {
-        const txt = (el.textContent || '').trim();
-        if (/signed in/i.test(txt)) {
-          const m = txt.match(emailRe);
-          if (m) return m[0].toLowerCase();
+      if (!email) {
+        const tiles = [...document.querySelectorAll('[data-test-id], .table[role="button"], .tile')];
+        for (const el of tiles) {
+          const txt = clean(el.textContent);
+          if (/signed in/i.test(txt)) {
+            const m = txt.match(emailRe);
+            if (m) {
+              email = m[0].toLowerCase();
+              break;
+            }
+          }
         }
       }
       // 3. APAMA page header/navbar user email if visible
-      const header = document.querySelector('header, nav, .navbar, #LoginName, [id*="User"], [id*="Login"]');
-      const hm = (header?.textContent || '').match(emailRe);
-      if (hm) return hm[0].toLowerCase();
-      return null;
+      if (!email) {
+        const header = document.querySelector('header, nav, .navbar, #LoginName, [id*="User"], [id*="Login"]');
+        const hm = (header?.textContent || '').match(emailRe);
+        if (hm) email = hm[0].toLowerCase();
+      }
+      return { name, email };
     });
   } catch {
-    return null;
+    return { name: null, email: null };
   }
 }
 
@@ -175,12 +242,22 @@ function finishAuthenticatedSession(s: LoginSessionState): Promise<void> {
     try {
       // Allow APAMA page & EasyAuth session cookies to finish writing into persistent profile
       await s.page?.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
-      if (!s.detectedEmail) {
-        s.detectedEmail = await extractEmailFromPage(s.page);
-      }
+      const identity = await extractIdentityFromPage(s.page);
+      if (identity.email) s.detectedEmail = identity.email;
+      if (identity.name) s.detectedName = identity.name;
+
+      const configPatch: Record<string, unknown> = {
+        lastStatus: 'idle',
+        lastError: null,
+      };
       if (s.detectedEmail) {
-        writeScheduleConfig({ preferredLoginEmail: s.detectedEmail });
+        configPatch.preferredLoginEmail = s.detectedEmail;
+        configPatch.signedInUserEmail = s.detectedEmail;
       }
+      if (s.detectedName) {
+        configPatch.signedInUserName = s.detectedName;
+      }
+      writeScheduleConfig(configPatch);
       await new Promise((r) => setTimeout(r, 1000));
     } catch {
       // ignore
@@ -192,11 +269,14 @@ function finishAuthenticatedSession(s: LoginSessionState): Promise<void> {
   return s.finishingPromise;
 }
 
-export async function startApamaWebLoginSession(): Promise<ApamaWebLoginFrame> {
+export async function startApamaWebLoginSession(options?: {
+  switchAccount?: boolean;
+}): Promise<ApamaWebLoginFrame> {
   const s = getSession();
+  const switchAccount = Boolean(options?.switchAccount);
 
-  // If already awaiting login, just return current frame
-  if (s.status === 'awaiting_login' && s.page && !s.page.isClosed()) {
+  // If already awaiting login (and not requesting a fresh account switch), just return current frame
+  if (!switchAccount && s.status === 'awaiting_login' && s.page && !s.page.isClosed()) {
     resetIdleTimer(s);
     return getApamaWebLoginFrame();
   }
@@ -211,6 +291,7 @@ export async function startApamaWebLoginSession(): Promise<ApamaWebLoginFrame> {
   s.lastScreenshot = null;
   s.lastUrl = TARGET_URL;
   s.detectedEmail = null;
+  s.detectedName = null;
   s.finishingPromise = null;
   resetIdleTimer(s);
 
@@ -245,6 +326,17 @@ export async function startApamaWebLoginSession(): Promise<ApamaWebLoginFrame> {
     const page = context.pages()[0] || (await context.newPage());
     s.context = context;
     s.page = page;
+
+    if (switchAccount) {
+      await context.clearCookies().catch(() => {});
+      writeScheduleConfig({
+        preferredLoginEmail: null,
+        signedInUserName: null,
+        signedInUserEmail: null,
+        lastStatus: 'auth_required',
+        lastError: null,
+      });
+    }
 
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame()) {
@@ -406,10 +498,14 @@ export async function sendApamaWebLoginInput(payload: {
       await s.page.waitForTimeout(150);
     } else if (payload.action === 'key' && typeof payload.key === 'string' && payload.key.trim()) {
       if (!s.detectedEmail) {
-        const found = await extractEmailFromPage(s.page);
-        if (found) {
-          s.detectedEmail = found;
-          writeScheduleConfig({ preferredLoginEmail: found });
+        const identity = await extractIdentityFromPage(s.page);
+        if (identity.email) {
+          s.detectedEmail = identity.email;
+          writeScheduleConfig({ preferredLoginEmail: identity.email, signedInUserEmail: identity.email });
+        }
+        if (identity.name) {
+          s.detectedName = identity.name;
+          writeScheduleConfig({ signedInUserName: identity.name });
         }
       }
       await s.page.keyboard.press(payload.key.trim());

@@ -8,7 +8,9 @@ import {
   type ApamaScheduleRuntimeStatus,
 } from './apamaHistory';
 import {
+  getApamaSyncProgress,
   isApamaUnitAccountsSyncRunning,
+  readCachedApamaSignedInUser,
   sanitizeUnitId,
   syncApamaUnitAccountsFromEdge,
   type ApamaUnitAccountsSyncResult,
@@ -85,6 +87,16 @@ export function getApamaScheduleRuntimeStatus(): ApamaScheduleRuntimeStatus {
   const todayDateKey = getLocalDateKey(now);
   const checkedToday = hasSuccessfulCheckToday(config, todayDateKey);
   const isRunning = isApamaUnitAccountsSyncRunning();
+  const syncProgress = isRunning ? getApamaSyncProgress() : null;
+
+  let signedInUserName = config.signedInUserName ?? null;
+  let signedInUserEmail = config.signedInUserEmail ?? config.preferredLoginEmail ?? null;
+
+  if (!signedInUserName || !signedInUserEmail) {
+    const cachedUser = readCachedApamaSignedInUser();
+    if (!signedInUserName && cachedUser?.name) signedInUserName = cachedUser.name;
+    if (!signedInUserEmail && cachedUser?.email) signedInUserEmail = cachedUser.email;
+  }
 
   let nextRunAt: string | null = null;
   if (config.enabled) {
@@ -113,11 +125,14 @@ export function getApamaScheduleRuntimeStatus(): ApamaScheduleRuntimeStatus {
 
   return {
     ...config,
+    signedInUserName,
+    signedInUserEmail,
     lastStatus: isRunning ? 'running' : config.lastStatus,
     isRunning,
     checkedToday,
     nextRunAt,
     todayDateKey,
+    syncProgress,
   };
 }
 

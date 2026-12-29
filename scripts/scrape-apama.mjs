@@ -51,6 +51,12 @@ const outCsvPath = path.join(
   isUnitAccountsMode ? "apama-unit-accounts.csv" : "apama-mailbox-details.csv"
 );
 
+function emitProgress(step, percent, message, detail = "") {
+  const safeMsg = String(message || "").replace(/[\r\n|]+/g, " ").trim();
+  const safeDetail = String(detail || "").replace(/[\r\n|]+/g, " ").trim();
+  console.log(`[PROGRESS] ${step}|${percent}|${safeMsg}|${safeDetail}`);
+}
+
 function escapeCsvCell(val) {
   const s = String(val ?? "");
   if (/[",\r\n]/.test(s)) {
@@ -178,9 +184,13 @@ async function tryAutoPickMicrosoftAccount(page) {
 
     if (result.action === "picked_account") {
       console.log(`[SSO] "Pick an account" ekraninda otomatik secildi: ${result.email}`);
+      emitProgress("sso", 48, "Authenticating with Microsoft SSO...", `Account: ${result.email}`);
       if (result.email && result.email !== preferredEmail) {
         try {
-          writeScheduleConfig({ preferredLoginEmail: result.email }, projectRoot);
+          writeScheduleConfig(
+            { preferredLoginEmail: result.email, signedInUserEmail: result.email },
+            projectRoot
+          );
         } catch {
           // ignore
         }
@@ -192,6 +202,7 @@ async function tryAutoPickMicrosoftAccount(page) {
 
     if (result.action === "kmsi_yes") {
       console.log('[SSO] "Stay signed in?" otomatik onaylandi.');
+      emitProgress("sso", 54, "Confirming Microsoft session...", 'Approved "Stay signed in" prompt');
       await page.waitForTimeout(2000);
       continue;
     }
@@ -218,6 +229,7 @@ async function scrapeWithMode(headless) {
   console.log(
     `[1/4] ${browserLabel} baslatiliyor (${headless ? "headless" : "gorunur"}, profil: ${profileDir})...`
   );
+  emitProgress("launch", 12, "Starting secure browser session...", `Using ${browserLabel}`);
 
   const launchArgs = [];
   if (process.platform === "linux") {
@@ -240,13 +252,16 @@ async function scrapeWithMode(headless) {
   try {
     const page = context.pages()[0] || (await context.newPage());
     console.log(`[2/4] Adrese gidiliyor: ${targetUrl}`);
+    emitProgress("navigate", 26, "Connecting to UNDP APAMA...", targetUrl);
     await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
 
     if (!isTargetReadyUrl(page.url())) {
       if (headless) {
+        emitProgress("sso", 40, "Verifying Microsoft SSO session...", "Checking saved credentials");
         // Automatically click the signed-in account on Microsoft "Pick an account" / "Stay signed in?" screens
         await tryAutoPickMicrosoftAccount(page);
         if (!isTargetReadyUrl(page.url())) {
+          emitProgress("sso", 56, "Waiting for APAMA redirect...", "Completing SSO handshake");
           try {
             await page.waitForURL((u) => isTargetReadyUrl(u.toString()), {
               timeout: 15_000,
@@ -268,8 +283,11 @@ async function scrapeWithMode(headless) {
         });
         console.log("[✓] Giris basarili, hedef sayfaya yonlendirildi:", page.url());
       }
+    } else {
+      emitProgress("sso", 50, "Microsoft SSO session verified", "Already signed in to APAMA");
     }
 
+    emitProgress("loading_table", 66, "Loading live account directory...", "Waiting for APAMA table data");
     await page.waitForLoadState("networkidle", { timeout: 30_000 }).catch(() => {});
     const primarySelector = isUnitAccountsMode
       ? "#MainContent_gridUnitAccounts, table"
@@ -278,8 +296,38 @@ async function scrapeWithMode(headless) {
     await page.waitForTimeout(1000);
 
     console.log("[3/4] Tablo verileri ayiklaniyor...");
-    const result = await page.evaluate(() => {
+    emitProgress("extracting", 80, "Extracting mailbox accounts...", "Reading all records from APAMA");
+    const result = await page.evaluate(async () => {
       const clean = (s) => (s || "").replace(/\s+/g, " ").trim();
+      const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+
+      let signedInName = null;
+      let signedInEmail = null;
+      try {
+        const resp = await fetch("/.auth/me", { credentials: "include" });
+        if (resp.ok) {
+          const authData = await resp.json();
+          const first = Array.isArray(authData) ? authData[0] : authData;
+          if (typeof first?.user_id === "string" && emailRe.test(first.user_id)) {
+            signedInEmail = first.user_id.trim().toLowerCase();
+          }
+          const claims = Array.isArray(first?.user_claims) ? first.user_claims : [];
+          const findClaim = (suffixes) =>
+            claims.find((c) =>
+              suffixes.some((suf) => String(c?.typ || "").toLowerCase().endsWith(suf))
+            )?.val;
+          const cEmail = findClaim(["emailaddress", "preferred_username", "upn", "unique_name", "email"]);
+          const cName = findClaim(["/name", "name"]);
+          if (!signedInEmail && typeof cEmail === "string" && emailRe.test(cEmail)) {
+            signedInEmail = cEmail.trim().toLowerCase();
+          }
+          if (typeof cName === "string" && cName.trim()) {
+            signedInName = cName.trim();
+          }
+        }
+      } catch {
+        // Ignore if /.auth/me is unavailable
+      }
 
       const dtTables = new Map();
       try {
@@ -350,10 +398,36 @@ async function scrapeWithMode(headless) {
         };
       });
 
+      // Also inspect APAMA header table for displayed user name (e.g. "Fatih Yavuz")
+      if (!signedInName) {
+        for (const t of tables) {
+          for (const row of t.rawRows || []) {
+            if (!Array.isArray(row) || row.length < 2) continue;
+            if (!row.some((c) => /APAMA\s+UNDP\s+Account\s+Provisioning/i.test(String(c || "")))) {
+              continue;
+            }
+            for (let i = row.length - 1; i >= 0; i--) {
+              const txt = clean(row[i]);
+              if (!txt || /APAMA|UNDP Account Provisioning/i.test(txt)) continue;
+              signedInName = txt;
+              const m = txt.match(emailRe);
+              if (m && !signedInEmail) signedInEmail = m[0].toLowerCase();
+              break;
+            }
+            if (signedInName) break;
+          }
+          if (signedInName) break;
+        }
+      }
+
       return {
         url: window.location.href,
         title: document.title,
         scrapedAt: new Date().toISOString(),
+        signedInUser:
+          signedInName || signedInEmail
+            ? { name: signedInName, email: signedInEmail }
+            : null,
         tableCount: tables.length,
         tables,
       };
@@ -400,6 +474,7 @@ async function main() {
     csvLines.push(row.map(escapeCsvCell).join(","));
   }
   fs.writeFileSync(outCsvPath, "\uFEFF" + csvLines.join("\r\n"), "utf8");
+  emitProgress("extracting", 88, `Fetched ${primary.rowCount} accounts from APAMA`, "Preparing snapshot comparison");
 
   if (isUnitAccountsMode && !noHistory) {
     const dataset = parseRawUnitAccountsPayload(result);
@@ -410,10 +485,17 @@ async function main() {
       forceRecord: true,
     });
     const recordedAt = snapshot.checkedAt;
+    const identityPatch = {};
+    if (dataset.signedInUser?.name) identityPatch.signedInUserName = dataset.signedInUser.name;
+    if (dataset.signedInUser?.email) {
+      identityPatch.signedInUserEmail = dataset.signedInUser.email;
+      identityPatch.preferredLoginEmail = dataset.signedInUser.email;
+    }
     writeScheduleConfig(
       {
         unitId: dataset.unitId,
         unit: dataset.unit,
+        ...identityPatch,
         lastAttemptAt: recordedAt,
         lastAttemptDateKey: getLocalDateKey(recordedAt),
         lastSuccessAt: recordedAt,

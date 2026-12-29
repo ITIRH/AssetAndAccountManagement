@@ -138,6 +138,64 @@ export function extractReportTakenFromRawPayload(parsed) {
   return null;
 }
 
+export function extractSignedInUserFromRawPayload(parsed) {
+  const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+  let name =
+    typeof parsed?.signedInUser?.name === 'string' && parsed.signedInUser.name.trim()
+      ? parsed.signedInUser.name.trim()
+      : null;
+  let email =
+    typeof parsed?.signedInUser?.email === 'string' && emailRe.test(parsed.signedInUser.email)
+      ? parsed.signedInUser.email.trim().toLowerCase()
+      : null;
+
+  const tables = Array.isArray(parsed?.tables) ? parsed.tables : [];
+  if (!name) {
+    for (const t of tables) {
+      const rows = Array.isArray(t?.rawRows) ? t.rawRows : [];
+      for (const row of rows) {
+        if (!Array.isArray(row) || row.length < 2) continue;
+        const hasApamaHeader = row.some((cell) =>
+          /APAMA\s+UNDP\s+Account\s+Provisioning/i.test(String(cell ?? ''))
+        );
+        if (!hasApamaHeader) continue;
+        for (let i = row.length - 1; i >= 0; i--) {
+          const text = String(row[i] ?? '').replace(/\s+/g, ' ').trim();
+          if (!text) continue;
+          if (/APAMA|UNDP Account Provisioning/i.test(text)) continue;
+          const m = text.match(emailRe);
+          if (m && !email) email = m[0].toLowerCase();
+          name = text;
+          break;
+        }
+        if (name) break;
+      }
+      if (name) break;
+    }
+  }
+
+  // If we have a display name but no email yet, try matching an exact Full Name row in the scraped table
+  if (name && !email) {
+    const normName = name.toLowerCase();
+    for (const t of tables) {
+      const recs = Array.isArray(t?.records) ? t.records : [];
+      for (const rec of recs) {
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+        const recName = String(rec['Full Name'] ?? '').trim().toLowerCase();
+        const recMail = String(rec['Email Address'] ?? rec['Mail'] ?? '').trim().toLowerCase();
+        if (recName === normName && emailRe.test(recMail)) {
+          email = recMail;
+          break;
+        }
+      }
+      if (email) break;
+    }
+  }
+
+  if (!name && !email) return null;
+  return { name, email };
+}
+
 function cleanPlaceholder(val) {
   const s = String(val ?? '').trim();
   return s === '--' ? '' : s;
@@ -184,6 +242,7 @@ export function parseRawUnitAccountsPayload(parsed) {
   const url = parsed?.url || buildUnitAccountsUrl(DEFAULT_APAMA_UNIT_ID);
   const unitId = extractUidFromUrl(url);
   const unit = extractUnitNameFromRawPayload(parsed);
+  const signedInUser = extractSignedInUserFromRawPayload(parsed);
 
   return {
     url,
@@ -191,6 +250,7 @@ export function parseRawUnitAccountsPayload(parsed) {
     unit,
     title: parsed?.title || 'UNDP APAMA Unit Mailbox Accounts',
     scrapedAt: parsed?.scrapedAt || null,
+    signedInUser,
     totalCount: records.length,
     records,
     hasCache: true,
@@ -1086,6 +1146,8 @@ export function getDefaultScheduleConfig() {
     unit: DEFAULT_APAMA_UNIT,
     sourceUrl: buildUnitAccountsUrl(DEFAULT_APAMA_UNIT_ID),
     preferredLoginEmail: null,
+    signedInUserName: null,
+    signedInUserEmail: null,
     lastAttemptAt: null,
     lastAttemptDateKey: null,
     lastSuccessAt: null,
@@ -1125,6 +1187,14 @@ export function readScheduleConfig(projectRoot = process.cwd()) {
       preferredLoginEmail:
         typeof parsed?.preferredLoginEmail === 'string' && parsed.preferredLoginEmail.trim()
           ? parsed.preferredLoginEmail.trim().toLowerCase()
+          : null,
+      signedInUserName:
+        typeof parsed?.signedInUserName === 'string' && parsed.signedInUserName.trim()
+          ? parsed.signedInUserName.trim()
+          : null,
+      signedInUserEmail:
+        typeof parsed?.signedInUserEmail === 'string' && parsed.signedInUserEmail.trim()
+          ? parsed.signedInUserEmail.trim().toLowerCase()
           : null,
     };
   } catch {
