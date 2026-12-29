@@ -493,34 +493,6 @@ export async function startApamaWebLoginSession(options?: {
       // Ignore if CDP WebAuthn domain is unavailable
     }
 
-    // Ensure Entra ID shows account selection instead of silently auto-selecting the host's Windows default account
-    let injectedPromptOnce = false;
-    await page.route('https://login.microsoftonline.com/**/oauth2/**', async (route) => {
-      const req = route.request();
-      if (
-        !injectedPromptOnce &&
-        req.isNavigationRequest() &&
-        req.frame() === page.mainFrame() &&
-        req.url().includes('/authorize')
-      ) {
-        try {
-          const u = new URL(req.url());
-          if (!u.searchParams.get('prompt')) {
-            u.searchParams.set('prompt', 'select_account');
-            injectedPromptOnce = true;
-            await route.fulfill({
-              status: 302,
-              headers: { location: u.toString() },
-            });
-            return;
-          }
-        } catch {
-          // fall through
-        }
-      }
-      await route.continue();
-    });
-
     if (switchAccount) {
       await context.clearCookies().catch(() => {});
       writeScheduleConfig({
