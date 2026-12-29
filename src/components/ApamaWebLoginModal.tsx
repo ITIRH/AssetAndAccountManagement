@@ -263,7 +263,7 @@ export default function ApamaWebLoginModal({
               </h3>
               <p className="text-[11px] text-slate-500 truncate">
                 {switchAccount
-                  ? 'Previous session cleared. Sign in with the Microsoft account you want to use for APAMA.'
+                  ? 'Pick a saved Microsoft account below or choose “Use another account” to switch APAMA.'
                   : 'Click directly on the screen below and type, or use the input bar. Choose “Stay signed in → Yes”.'}
               </p>
             </div>

@@ -329,12 +329,12 @@ const BLOCK_WEBAUTHN_INIT_SCRIPT = () => {
   }
 };
 
-async function escapeWindowsDefaultAccountScreen(page: Page, switchAccount: boolean): Promise<void> {
+async function escapeWindowsDefaultAccountScreen(page: Page): Promise<void> {
   for (let round = 0; round < 5; round++) {
     if (page.isClosed() || isTargetReadyUrl(page.url())) return;
 
     const action = await page
-      .evaluate((forceUseOther) => {
+      .evaluate(() => {
         const clean = (s: string | null | undefined) => (s || '').replace(/\s+/g, ' ').trim();
         const bodyText = clean(document.body?.innerText || '');
 
@@ -372,8 +372,9 @@ async function escapeWindowsDefaultAccountScreen(page: Page, switchAccount: bool
           }
         }
 
-        // 3. On "Pick an account": if switching account OR only Windows-connected default account(s) exist
-        //    (e.g. service.irh@undp.org "Connected to Windows"), click "Use another account" (#otherTile).
+        // 3. On "Pick an account": ONLY auto-click "Use another account" (#otherTile) if NO signed-in accounts
+        //    exist and ONLY Windows-connected default machine account(s) (e.g. service.irh) are listed.
+        //    Never skip past saved signed-in Microsoft accounts!
         const otherTile = document.querySelector<HTMLElement>('#otherTile, [data-test-id="otherTile"]');
         if (otherTile) {
           const rect = otherTile.getBoundingClientRect();
@@ -401,7 +402,7 @@ async function escapeWindowsDefaultAccountScreen(page: Page, switchAccount: bool
                   !/\bsigned in\b/i.test(clean(el.innerText || el.textContent))
               );
 
-            if (forceUseOther || (!hasSignedInTile && allConnectedOnly)) {
+            if (!hasSignedInTile && allConnectedOnly) {
               otherTile.click();
               return 'clicked_other_account';
             }
@@ -409,7 +410,7 @@ async function escapeWindowsDefaultAccountScreen(page: Page, switchAccount: bool
         }
 
         return 'none';
-      }, switchAccount)
+      })
       .catch(() => 'none');
 
     if (action === 'ready_email') return;
@@ -494,14 +495,9 @@ export async function startApamaWebLoginSession(options?: {
     }
 
     if (switchAccount) {
-      await context.clearCookies().catch(() => {});
-      writeScheduleConfig({
-        preferredLoginEmail: null,
-        signedInUserName: null,
-        signedInUserEmail: null,
-        lastStatus: 'auth_required',
-        lastError: null,
-      });
+      // Only clear APAMA app session cookies so Microsoft's saved accounts ("Pick an account") stay intact!
+      const apamaDomainRegex = new RegExp(`^\\.?${TARGET_HOST.replace(/\./g, '\\.')}$`, 'i');
+      await context.clearCookies({ domain: apamaDomainRegex }).catch(() => {});
     }
 
     page.on('framenavigated', (frame) => {
@@ -526,7 +522,7 @@ export async function startApamaWebLoginSession(options?: {
     }
 
     // Automatically escape Windows default account (e.g. service.irh) / passkey screen so user gets a clean login form
-    await escapeWindowsDefaultAccountScreen(page, switchAccount);
+    await escapeWindowsDefaultAccountScreen(page);
     currentUrl = page.url();
     s.lastUrl = currentUrl;
 
