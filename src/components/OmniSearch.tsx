@@ -399,8 +399,8 @@ export default function OmniSearch({
         );
       default:
         return (
-          <span className="inline-flex items-center justify-center px-2 py-0.5 text-[10px] font-semibold leading-4 bg-slate-100 text-slate-600 border border-slate-200 rounded-md whitespace-nowrap">
-            Model
+          <span className="inline-flex items-center justify-center px-2 py-0.5 text-[10px] font-semibold leading-4 bg-amber-50 text-amber-700 border border-amber-200 rounded-md whitespace-nowrap">
+            Device
           </span>
         );
     }

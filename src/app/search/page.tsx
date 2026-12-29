@@ -159,7 +159,7 @@ function SearchResultsContent() {
                     {item.type === 'model' && (
                       <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-50 text-sky-700 border border-sky-200 flex items-center space-x-1">
                         <Laptop className="w-3 h-3" />
-                        <span>Equipment Model</span>
+                        <span>Device</span>
                       </span>
                     )}
                   </div>
