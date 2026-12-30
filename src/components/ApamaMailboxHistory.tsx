@@ -543,10 +543,6 @@ export default function ApamaMailboxHistory({
                 }`}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold transition-colors disabled:opacity-60"
               >
-                <span className="relative flex h-2 w-2 shrink-0">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                </span>
                 <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                 <span className="max-w-[150px] truncate">{activeAccountLabel}</span>
                 <ChevronDown
