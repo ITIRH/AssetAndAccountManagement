@@ -12,7 +12,7 @@ export async function GET() {
   try {
     ensureApamaSchedulerStarted();
     const schedule = getApamaScheduleRuntimeStatus();
-    return NextResponse.json(schedule);
+    return NextResponse.json(schedule, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Failed to load APAMA schedule status.';

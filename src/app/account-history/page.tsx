@@ -84,11 +84,18 @@ function AccountHistoryContent() {
     const handleAutoUpdated = () => {
       void fetchHistory();
     };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchHistory({ autoCheck: true });
+      }
+    };
     window.addEventListener('apama-sync-started', handleSyncStarted);
     window.addEventListener('apama-history-updated', handleAutoUpdated);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('apama-sync-started', handleSyncStarted);
       window.removeEventListener('apama-history-updated', handleAutoUpdated);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [fetchHistory]);
 

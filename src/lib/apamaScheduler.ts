@@ -19,9 +19,10 @@ import { isApamaWebLoginActive } from './apamaWebLogin';
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000; // Check every 5 minutes
 const STARTUP_DELAY_MS = 10 * 1000; // Wait 10s after boot before initial check
-const ERROR_RETRY_COOLDOWN_MS = 5 * 60 * 1000; // 5 min cooldown on transient errors
+const ERROR_RETRY_COOLDOWN_MS = 5 * 60 * 1000; // 5 min cooldown on background timer errors
+const VISIT_ERROR_RETRY_COOLDOWN_MS = 2 * 60 * 1000; // 2 min anti-spam cooldown on user-visit retries
 const AUTH_RETRY_COOLDOWN_MS = 30 * 60 * 1000; // 30 min cooldown when SSO sign-in is needed
-const SCHEDULER_VERSION = 4;
+const SCHEDULER_VERSION = 5;
 
 interface GlobalSchedulerState {
   version?: number;
@@ -163,12 +164,16 @@ export function updateApamaScheduleConfig(patch: {
 
   writeScheduleConfig(update);
   ensureApamaSchedulerStarted();
+  if (patch.enabled === true) {
+    triggerDailyCheckIfNeededOnVisit();
+  }
   return getApamaScheduleRuntimeStatus();
 }
 
 export async function evaluateDailyApamaCheck(options?: {
   force?: boolean;
   ignoreScheduledTime?: boolean;
+  fromVisit?: boolean;
 }): Promise<{ triggered: boolean; reason: string; result?: ApamaUnitAccountsSyncResult }> {
   if (process.env.NEXT_PHASE === 'phase-production-build') {
     return { triggered: false, reason: 'build-phase' };
@@ -214,10 +219,13 @@ export async function evaluateDailyApamaCheck(options?: {
         return { triggered: false, reason: 'auth-cooldown' };
       }
       if (config.lastStatus === 'error') {
-        if (state.dailyRetryCount >= 3) {
+        const errorCooldown = options?.fromVisit
+          ? VISIT_ERROR_RETRY_COOLDOWN_MS
+          : ERROR_RETRY_COOLDOWN_MS;
+        if (!options?.fromVisit && state.dailyRetryCount >= 3) {
           return { triggered: false, reason: 'max-retries-reached' };
         }
-        if (elapsed < ERROR_RETRY_COOLDOWN_MS) {
+        if (elapsed < errorCooldown) {
           return { triggered: false, reason: 'error-cooldown' };
         }
       }
@@ -296,13 +304,13 @@ export function triggerDailyCheckIfNeededOnVisit(): {
     if (config.lastStatus === 'auth_required' && elapsed < AUTH_RETRY_COOLDOWN_MS) {
       return { triggered: false, reason: 'auth-cooldown' };
     }
-    if (config.lastStatus === 'error' && elapsed < ERROR_RETRY_COOLDOWN_MS) {
+    if (config.lastStatus === 'error' && elapsed < VISIT_ERROR_RETRY_COOLDOWN_MS) {
       return { triggered: false, reason: 'error-cooldown' };
     }
   }
 
   // Fire and forget in background so the HTTP response returns immediately
-  void evaluateDailyApamaCheck({ ignoreScheduledTime: true });
+  void evaluateDailyApamaCheck({ ignoreScheduledTime: true, fromVisit: true });
   return { triggered: true, reason: 'started-on-visit' };
 }
 

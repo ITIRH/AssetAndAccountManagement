@@ -11,11 +11,14 @@ export async function POST() {
   try {
     const outcome = triggerDailyCheckIfNeededOnVisit();
     const schedule = getApamaScheduleRuntimeStatus();
-    return NextResponse.json({
-      ok: true,
-      ...outcome,
-      schedule,
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        ...outcome,
+        schedule,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Failed to trigger daily APAMA check.';

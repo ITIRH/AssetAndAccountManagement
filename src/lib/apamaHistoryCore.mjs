@@ -37,17 +37,22 @@ export function getArchiveDirPath(projectRoot = process.cwd()) {
 }
 
 export function getLocalDateKey(dateInput = new Date()) {
-  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
-  if (Number.isNaN(d.getTime())) {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-      now.getDate()
-    ).padStart(2, '0')}`;
+  const raw = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  const d = Number.isNaN(raw.getTime()) ? new Date() : raw;
+  const tz = (process.env.APAMA_TIMEZONE || process.env.TZ || 'Europe/Istanbul').trim();
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  } catch {
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
   }
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
 }
 
 export function buildUnitAccountsUrl(unitId = DEFAULT_APAMA_UNIT_ID) {

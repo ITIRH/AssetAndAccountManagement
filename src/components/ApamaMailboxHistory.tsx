@@ -469,11 +469,19 @@ export default function ApamaMailboxHistory({
           <span>
             <strong className="text-slate-900">{summary?.activeAccounts ?? 0}</strong> active accounts
           </span>
-          {schedule?.checkedToday && (
-            <>
-              <span className="text-slate-300">·</span>
-              <span className="text-emerald-700 font-medium">Checked today</span>
-            </>
+          <span className="text-slate-300">·</span>
+          {isChecking ? (
+            <span className="text-[#006EB5] font-medium animate-pulse">
+              Checking today&apos;s report...
+            </span>
+          ) : schedule?.checkedToday ? (
+            <span className="text-emerald-700 font-medium">Checked today</span>
+          ) : schedule && !schedule.enabled ? (
+            <span className="text-amber-700 font-medium">
+              Not checked today (Auto-check paused)
+            </span>
+          ) : (
+            <span className="text-amber-700 font-medium">Not checked today</span>
           )}
         </div>
 
