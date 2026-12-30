@@ -15,12 +15,13 @@ import {
   syncApamaUnitAccountsFromEdge,
   type ApamaUnitAccountsSyncResult,
 } from './apamaMailboxes';
+import { isApamaWebLoginActive } from './apamaWebLogin';
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000; // Check every 5 minutes
 const STARTUP_DELAY_MS = 10 * 1000; // Wait 10s after boot before initial check
-const ERROR_RETRY_COOLDOWN_MS = 30 * 60 * 1000; // 30 min cooldown on transient errors
-const AUTH_RETRY_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hour cooldown when SSO sign-in is needed
-const SCHEDULER_VERSION = 3;
+const ERROR_RETRY_COOLDOWN_MS = 5 * 60 * 1000; // 5 min cooldown on transient errors
+const AUTH_RETRY_COOLDOWN_MS = 30 * 60 * 1000; // 30 min cooldown when SSO sign-in is needed
+const SCHEDULER_VERSION = 4;
 
 interface GlobalSchedulerState {
   version?: number;
@@ -182,6 +183,10 @@ export async function evaluateDailyApamaCheck(options?: {
     return { triggered: false, reason: 'already-running' };
   }
 
+  if (isApamaWebLoginActive()) {
+    return { triggered: false, reason: 'login-active' };
+  }
+
   const now = new Date();
   const todayDateKey = getLocalDateKey(now);
 
@@ -274,6 +279,10 @@ export function triggerDailyCheckIfNeededOnVisit(): {
 
   if (isApamaUnitAccountsSyncRunning()) {
     return { triggered: false, reason: 'already-running' };
+  }
+
+  if (isApamaWebLoginActive()) {
+    return { triggered: false, reason: 'login-active' };
   }
 
   const now = new Date();

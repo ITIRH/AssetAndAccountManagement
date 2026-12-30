@@ -373,7 +373,6 @@ export async function syncApamaFromEdge(options?: {
   if (globalForSync.__apamaInFlightQuarterlySync) {
     return globalForSync.__apamaInFlightQuarterlySync;
   }
-  await waitForApamaWebLoginToFinish();
   if (isApamaWebLoginActive()) {
     throw new Error('A Microsoft SSO sign-in session is currently open. Finish signing in first.');
   }
@@ -387,9 +386,10 @@ export async function syncApamaFromEdge(options?: {
 
   const cliArgs = [scriptPath, targetUrl, '--mode=mailbox-count', '--no-history', '--headless', '--no-fallback'];
 
+  setApamaSyncProgress('launch', 8, 'Starting APAMA quarterly sync...', 'Initializing browser');
   globalForSync.__apamaInFlightQuarterlySync = (async () => {
     try {
-      setApamaSyncProgress('launch', 8, 'Starting APAMA quarterly sync...', 'Initializing browser');
+      await waitForApamaWebLoginToFinish();
       await runScraperWithProgress(cliArgs, 320_000);
       const cached = readApamaCache();
       const user = readCachedApamaSignedInUser();
@@ -433,7 +433,6 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
   if (globalForSync.__apamaInFlightUnitAccountsSync) {
     return globalForSync.__apamaInFlightUnitAccountsSync;
   }
-  await waitForApamaWebLoginToFinish();
   if (isApamaWebLoginActive()) {
     throw new Error('A Microsoft SSO sign-in session is currently open. Finish signing in first.');
   }
@@ -449,10 +448,13 @@ export async function syncApamaUnitAccountsFromEdge(options?: {
 
   const cliArgs = [scriptPath, targetUrl, '--mode=unit-accounts', '--no-history', '--headless', '--no-fallback'];
 
+  // Assign progress & in-flight promise SYNCHRONOUSLY before any await so concurrent callers
+  // and immediate /api/mailboxes/history or /auto-check responses see isRunning: true immediately.
+  setApamaSyncProgress('launch', 8, 'Starting live APAMA check...', 'Preparing browser session');
   globalForSync.__apamaInFlightUnitAccountsSync = (async () => {
+    await waitForApamaWebLoginToFinish();
     const attemptAt = new Date().toISOString();
     const attemptDateKey = getLocalDateKey(attemptAt);
-    setApamaSyncProgress('launch', 8, 'Starting live APAMA check...', 'Preparing browser session');
     writeScheduleConfig({
       unitId: safeUnitId,
       lastAttemptAt: attemptAt,

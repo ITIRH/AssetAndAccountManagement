@@ -213,8 +213,22 @@ async function tryAutoPickMicrosoftAccount(page) {
   return { picked: isTargetReadyUrl(page.url()), email: preferredEmail || null };
 }
 
+function cleanStaleChromiumLocks(dir) {
+  for (const lockName of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
+    const p = path.join(dir, lockName);
+    try {
+      // lstatSync detects dangling symlinks (Chromium SingletonLock on Linux is a symlink)
+      fs.lstatSync(p);
+      fs.unlinkSync(p);
+    } catch {
+      // Either doesn't exist or actively locked by a live browser on Windows
+    }
+  }
+}
+
 async function scrapeWithMode(headless) {
   fs.mkdirSync(profileDir, { recursive: true });
+  cleanStaleChromiumLocks(profileDir);
 
   const envChannel = process.env.PLAYWRIGHT_CHANNEL;
   const browserChannel =
@@ -332,6 +346,26 @@ async function scrapeWithMode(headless) {
 
     emitProgress("loading_table", 66, "Loading live account directory...", "Waiting for APAMA table data");
     await page.waitForLoadState("networkidle", { timeout: 30_000 }).catch(() => {});
+
+    // Handle delayed client-side redirect to Microsoft SSO after initial domcontentloaded
+    if (!isTargetReadyUrl(page.url())) {
+      if (headless) {
+        emitProgress("sso", 52, "Verifying Microsoft SSO session...", "Completing redirected SSO sign-in");
+        await tryAutoPickMicrosoftAccount(page);
+        if (!isTargetReadyUrl(page.url())) {
+          try {
+            await page.waitForURL((u) => isTargetReadyUrl(u.toString()), { timeout: 15_000 });
+          } catch {
+            await tryAutoPickMicrosoftAccount(page);
+            if (!isTargetReadyUrl(page.url())) {
+              return { needsInteractiveLogin: true };
+            }
+          }
+        }
+        await page.waitForLoadState("networkidle", { timeout: 30_000 }).catch(() => {});
+      }
+    }
+
     const primarySelector = isUnitAccountsMode
       ? "#MainContent_gridUnitAccounts, table"
       : "#MainContent_gridMbCount, table";

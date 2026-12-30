@@ -699,6 +699,26 @@ export default function ApamaMailboxHistory({
         </div>
       )}
 
+      {/* Last Auto-Check Error Banner (so server-side failures are never silent) */}
+      {schedule?.lastStatus === 'error' && schedule?.lastError && !isChecking && (
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <XCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span className="truncate">
+              Last automatic check failed: {schedule.lastError}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={isChecking}
+            onClick={handleStartCheck}
+            className="shrink-0 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold"
+          >
+            Retry Now
+          </button>
+        </div>
+      )}
+
       {/* Selected Single-Account Timeline Banner (when opened from Mailboxes table) */}
       {selectedAccount && (
         <div className="bg-white rounded-2xl border-2 border-[#006EB5] p-4 space-y-2.5 text-xs">

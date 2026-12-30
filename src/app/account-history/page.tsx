@@ -43,12 +43,15 @@ function AccountHistoryContent() {
     }
   }, [initialAccount]);
 
-  const fetchHistory = useCallback(async () => {
+  const fetchHistory = useCallback(async (options?: { autoCheck?: boolean }) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     setLoading(true);
     try {
-      const res = await fetch('/api/mailboxes/history', {
+      const url = options?.autoCheck
+        ? '/api/mailboxes/history?autoCheck=1'
+        : '/api/mailboxes/history';
+      const res = await fetch(url, {
         cache: 'no-store',
         signal: controller.signal,
       });
@@ -68,13 +71,23 @@ function AccountHistoryContent() {
   }, []);
 
   useEffect(() => {
-    void fetchHistory();
+    void fetchHistory({ autoCheck: true });
 
+    const handleSyncStarted = (ev: Event) => {
+      const nextSchedule = (ev as CustomEvent<ApamaScheduleRuntimeStatus | null>).detail;
+      if (nextSchedule) {
+        setHistoryData((prev) => (prev ? { ...prev, schedule: nextSchedule } : prev));
+      } else {
+        void fetchHistory();
+      }
+    };
     const handleAutoUpdated = () => {
       void fetchHistory();
     };
+    window.addEventListener('apama-sync-started', handleSyncStarted);
     window.addEventListener('apama-history-updated', handleAutoUpdated);
     return () => {
+      window.removeEventListener('apama-sync-started', handleSyncStarted);
       window.removeEventListener('apama-history-updated', handleAutoUpdated);
     };
   }, [fetchHistory]);
